@@ -88,17 +88,21 @@ alter table public.workouts        enable row level security;
 alter table public.body_weight_log enable row level security;
 alter table public.settings        enable row level security;
 
+-- auth.uid() is wrapped in a scalar sub-select so the planner evaluates it ONCE per
+-- query (an initplan) instead of re-running the function for every row — see Supabase
+-- linter 0003_auth_rls_initplan. The sub-select returns the same value, so the policy
+-- is semantically identical; it is purely a performance form.
 drop policy if exists "own workouts" on public.workouts;
 create policy "own workouts" on public.workouts
-  for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+  for all using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id);
 
 drop policy if exists "own body_weight_log" on public.body_weight_log;
 create policy "own body_weight_log" on public.body_weight_log
-  for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+  for all using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id);
 
 drop policy if exists "own settings" on public.settings;
 create policy "own settings" on public.settings
-  for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+  for all using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id);
 
 -- ── Shape & size constraints (migration 0009) ─────────────────────────────────
 -- RLS scopes a row to its owner but does NOT constrain its SHAPE. A signed-in user can
@@ -118,10 +122,14 @@ create policy "own settings" on public.settings
 -- the sets-per-exercise cap (IMMUTABLE, reads only its argument, CASE-guarded so a
 -- non-array can never make jsonb_array_elements error inside the CHECK).
 create or replace function public.fitpulse_max_sets_per_exercise(ex jsonb)
-returns integer language sql immutable parallel safe as $$
-  select coalesce(max(jsonb_array_length(e -> 'sets')), 0)
-  from jsonb_array_elements(case when jsonb_typeof(ex) = 'array' then ex else '[]'::jsonb end) as e
-  where jsonb_typeof(e -> 'sets') = 'array'
+returns integer language sql immutable parallel safe
+set search_path = ''
+as $$
+  select coalesce(max(pg_catalog.jsonb_array_length(e -> 'sets')), 0)
+  from pg_catalog.jsonb_array_elements(
+         case when pg_catalog.jsonb_typeof(ex) = 'array' then ex else '[]'::jsonb end
+       ) as e
+  where pg_catalog.jsonb_typeof(e -> 'sets') = 'array'
 $$;
 
 do $$
@@ -202,11 +210,11 @@ alter table public.consents enable row level security;
 
 drop policy if exists "insert own consents" on public.consents;
 create policy "insert own consents" on public.consents
-  for insert to authenticated with check (auth.uid() = user_id);
+  for insert to authenticated with check ((select auth.uid()) = user_id);
 
 drop policy if exists "read own consents" on public.consents;
 create policy "read own consents" on public.consents
-  for select to authenticated using (auth.uid() = user_id);
+  for select to authenticated using ((select auth.uid()) = user_id);
 
 revoke update, delete, truncate on public.consents from authenticated, anon;
 
@@ -281,7 +289,7 @@ alter table public.dormancy_notices enable row level security;
 -- which bypasses RLS, records a notice.
 drop policy if exists "read own dormancy notices" on public.dormancy_notices;
 create policy "read own dormancy notices" on public.dormancy_notices
-  for select to authenticated using (auth.uid() = user_id);
+  for select to authenticated using ((select auth.uid()) = user_id);
 
 revoke insert, update, delete, truncate on public.dormancy_notices from authenticated, anon;
 

@@ -22,7 +22,9 @@ by hand. Run each un-applied file's SQL in the **Supabase SQL editor** (or via
 | `0006_add_dormancy_notices.sql` | ✅ **applied 2026-08-05** — verified: `public.dormancy_notices` exists, RLS on, `SELECT`-only policy (no session-writable INSERT/UPDATE/DELETE); `scripts/dormant.mjs` now has its gate row and the dormancy rule can operate |
 | `0007_server_stamp_consents.sql` | ✅ **applied 2026-10-23** (via Management API) — verified: trigger `consents_stamp_trg` present on `public.consents`, function `consents_stamp()` `SECURITY DEFINER` with `search_path = ''`. Functional proof (rolled back): a client-sent `recorded_at` of 2000 was stored as `now()` (year 2026), and a `granted_at` two days in the future was refused with `consents.granted_at is in the future`. `legal/PRIVACY.md` § 3's immutability now holds against an appended backdated row, not just a rewrite |
 | `0008_schedule_auth_log_purge.sql` | ✅ **applied 2026-10-23** (via Management API) — verified: `pg_cron` 1.6.4 installed in **`pg_catalog`** (not `public` → no `extension_in_public` advisor), job `purge-auth-audit-log` registered, `active`, schedule `17 3 * * *`, command `select public.purge_auth_audit_log(90, false)`. Evidence of a working **scheduled** run (not just a registered job): `cron.job_run_details` shows `status = 'succeeded'` at `2026-10-23 18:30:00 UTC` (`auth.audit_log_entries` held 0 rows >90d, so a clean no-op delete). `legal/PRIVACY.md` § 7's 90-day retention is now an ongoing practice |
-| `0009_harden_row_shape_and_size.sql` | ⛔ **NOT applied** — shape/size CHECK constraints on `workouts`/`body_weight_log`/`settings`. Blocks a malformed row (`exercises` not a JSON array → durable History crash), unbounded TEXT/JSONB, and oversized element COUNT (a huge repeated-set array compresses under the byte cap but RangeErrors `Math.max(...)` → durable crash) at the source. Adds helper `fitpulse_max_sets_per_exercise`. Additive, no app deploy (the app already guards+clamps workouts on read via `sanitizeWorkoutShape`). Added NOT VALID, so it cannot fail on existing rows |
+| `0009_harden_row_shape_and_size.sql` | ✅ **applied + validated — verified live 2026-12-18**: shape/size CHECK constraints on `workouts` (`workouts_exercises_is_array`, `_size`, `_count`, `_sets_per_exercise`, `_type_len`, `_date_len`, `_notes_len`, `_body_weight_range`) and `settings` (`settings_prefs_is_object`, `_size`) all present and `convalidated = true` (the operator ran the optional VALIDATE step too), and helper `public.fitpulse_max_sets_per_exercise` exists. Blocks a malformed row (`exercises` not a JSON array → durable History crash), unbounded TEXT/JSONB, and oversized element COUNT (a huge repeated-set array compresses under the byte cap but RangeErrors `Math.max(...)` → durable crash) at the source. The app also guards+clamps workouts on read via `sanitizeWorkoutShape` |
+| `0010_pin_search_path_on_max_sets_helper.sql` | ⛔ **NOT applied** — `create or replace`s `public.fitpulse_max_sets_per_exercise` with `set search_path = ''` (pg_catalog-qualified body). Closes the Supabase linter's `function_search_path_mutable` WARN on the one function `0009` left with a mutable path, matching the convention `delete_account`/`purge_auth_audit_log`/`consents_stamp` already keep. Not exploitable (the body calls only `pg_catalog` built-ins, which cannot be shadowed), but a lone exception is what a later edit copies. Same signature → the `workouts_sets_per_exercise` CHECK is undisturbed. Additive, re-runnable, no app deploy |
+| `0011_rls_initplan_select_auth_uid.sql` | ⛔ **NOT applied** — `alter policy` wraps `auth.uid()` in a scalar sub-select in all six RLS policies (initplan form, Supabase linter `0003_auth_rls_initplan`). Reconciles two things: (a) **drift** — prod's `workouts`/`body_weight_log`/`settings` policies were already converted to the sub-select form *outside* tracked history, so `schema.sql` had drifted (no-op on prod, records the live state); (b) the **WARN** — `consents` (0004) and `dormancy_notices` (0006) were added with the bare per-row form and are the real change. Adds no policy, so append-only/read-only by construction is untouched. Idempotent, no app deploy |
 
 ### To apply 0001
 
@@ -268,6 +270,34 @@ insert into public.workouts (type, date, exercises) values ('push', '2026-01-01'
 To wind it back: `alter table public.workouts drop constraint workouts_exercises_is_array;`
 (and likewise for the other eleven named constraints, then
 `drop function public.fitpulse_max_sets_per_exercise(jsonb);` once nothing references it).
+
+### To apply 0010
+
+Paste the file into the SQL editor and run it. It is a single `create or replace function`
+with the same signature, so the `workouts_sets_per_exercise` CHECK that calls it is
+undisturbed and no row is re-checked. Additive, re-runnable, **no app deploy**. Afterwards,
+confirm the search_path is pinned (expected: `{search_path=""}`), and re-run the
+`get_advisors(security)` lint — `function_search_path_mutable` should no longer list it:
+
+```sql
+select proname, proconfig from pg_proc
+where proname = 'fitpulse_max_sets_per_exercise';
+```
+
+### To apply 0011
+
+Paste the file into the SQL editor and run it. It is six `alter policy` statements that
+only rewrite the USING / WITH CHECK expression (no policy added or dropped), so RLS
+coverage, the append-only `consents` design and the read-only `dormancy_notices` design
+are all unchanged. Idempotent and **no app deploy**. The three base-table ALTERs are a
+no-op on prod (already in the sub-select form); the `consents`/`dormancy_notices` ALTERs
+are the real change. Verify afterwards (every expression should read `( SELECT auth.uid()
+...)`), then re-run the performance advisor — `auth_rls_initplan` should be gone:
+
+```sql
+select tablename, policyname, qual, with_check from pg_policies
+where schemaname = 'public' order by tablename, policyname;
+```
 
 ## Per-user deletion: what is guaranteed
 
