@@ -52,12 +52,12 @@ function DonutPie({ slices, fills, surface, line, muted, formatter }: any) {
 // in display units; this only draws.
 function BodyWeightChart({ data, chartType, accent, grid, axis, surface, line, muted, units, height, compact }: any) {
   const font = { fontSize: compact ? '10px' : '11px', fontFamily: FONT };
-  const margin = { top: 4, right: compact ? 4 : 8, left: compact ? -20 : -12, bottom: 0 };
+  const margin = { top: 4, right: compact ? 4 : 8, left: 0, bottom: 0 };
   const chrome = (
     <>
       <CartesianGrid strokeDasharray="2 4" stroke={grid} vertical={false} />
       <XAxis dataKey="date" stroke={axis} tickLine={false} style={font} />
-      <YAxis stroke={axis} tickLine={false} width={compact ? 38 : 44} domain={['dataMin - 1', 'dataMax + 1']} style={font} unit={compact ? undefined : ` ${units}`} />
+      <YAxis stroke={axis} tickLine={false} width={compact ? 40 : 52} domain={['dataMin - 1', 'dataMax + 1']} style={font} unit={compact ? undefined : ` ${units}`} />
       <Tooltip
         contentStyle={tooltipStyle(surface, line)}
         labelStyle={{ color: muted }}
@@ -88,10 +88,10 @@ function TopSetChart({ data, accent, grid, axisStroke, surface, line, muted, uni
   const axis = { stroke: axisStroke, style: { fontSize: '11px', fontFamily: FONT } };
   return (
     <ResponsiveContainer width="100%" height={220}>
-      <LineChart data={data} margin={{ top: 4, right: 8, left: -12, bottom: 0 }}>
+      <LineChart data={data} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
         <CartesianGrid strokeDasharray="2 4" stroke={grid} vertical={false} />
         <XAxis dataKey="date" {...axis} tickLine={false} />
-        <YAxis {...axis} tickLine={false} width={44} unit={` ${units}`} />
+        <YAxis {...axis} tickLine={false} width={52} unit={` ${units}`} />
         <Tooltip
           contentStyle={tooltipStyle(surface, line)}
           labelStyle={{ color: muted }}
