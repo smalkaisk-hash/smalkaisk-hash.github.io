@@ -37,6 +37,13 @@
         "a note.",
         "Listing localhost as a permitted callback also means any process on that port on a",
         "user's machine is a valid recipient of an auth token fragment.",
+        "2026-12-18: Google sign-in (signInWithOAuth, provider 'google', redirectTo:",
+        "window.location.origin) makes this MORE load-bearing, not less. The OAuth callback",
+        "is validated against the SAME uri_allow_list, so with it set to localhost a real",
+        "user's Google sign-in either fails or has its token fragment fall back to localhost.",
+        "This entry must be resolved before Google sign-in can work for a real user, and the",
+        "Google provider's own redirect config in the Supabase dashboard has to be set in the",
+        "same sitting — see google_signin_live in compliance/verified.json.",
         "This is NOT a second static-host decision — it is the half of that decision that",
         "lives outside the repository. legal:release already blocks on the {{FILL}}",
         "placeholders; nothing at all blocks on this, and the two are resolved by different",
@@ -53,7 +60,12 @@
         "the token-to-localhost path.",
         "Verify with: curl https://dhxsamkaqszffajcwuzn.supabase.co/auth/v1/settings and a",
         "real password-reset mail to yourself — the link must land on the deployed app.",
-        "Then add it to compliance/verified.json so it is re-checked rather than assumed."
+        "For Google sign-in, also enable Authentication -> Sign In / Providers -> Google with",
+        "a Google Cloud OAuth client (authorized redirect URI",
+        "https://dhxsamkaqszffajcwuzn.supabase.co/auth/v1/callback), confirm the deployed",
+        "origin is in the allow list, and complete one real 'Continue with Google' sign-in.",
+        "Then add it to compliance/verified.json so it is re-checked rather than assumed",
+        "(this resolves both auth_redirect_urls here and google_signin_live there)."
       ]
     },
     "trademark_clearance": {

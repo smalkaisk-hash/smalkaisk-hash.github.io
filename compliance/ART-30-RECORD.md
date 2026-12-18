@@ -37,15 +37,15 @@ entry, and no activity is carried out that is not listed here.
 
 | Field | Value |
 | --- | --- |
-| Purpose | Create the user's account, authenticate sign-in, keep the session alive, allow password reset and password change |
+| Purpose | Create the user's account, authenticate sign-in (email+password **or**, at the user's choice, Google sign-in), keep the session alive, allow password reset and password change |
 | Categories of data subject | Registered users (adults, 18+ — see `legal/TERMS.md` § 4.1) |
-| Categories of personal data | Email address, salted password hash, account UUID, session/refresh tokens, account creation and sign-in timestamps |
+| Categories of personal data | Email address, salted password hash **(none for a Google-only account)**, Google account identifier (only if Google sign-in is used), account UUID, session/refresh tokens, account creation and sign-in timestamps |
 | Legal basis | Art. 6(1)(b) — performance of the contract entered into at sign-up |
 | Special category data | None |
-| Recipients | Supabase, Inc. (processor) |
-| Third-country transfer | No — Ireland (`eu-west-1`) |
+| Recipients | Supabase, Inc. (processor). **Google LLC (identity provider)** — only when the user chooses Google sign-in: Google authenticates the user and returns the email address + a Google account identifier. Google acts as an **independent controller** of the user's Google account for that interaction, not as our Art. 28 processor; it is not sent any workout, weigh-in or app data |
+| Third-country transfer | Supabase: no — Ireland (`eu-west-1`). **Google sign-in: yes — United States** (Google LLC). The disclosure to Google is limited to the fact of a FitPulse sign-in plus standard sign-in metadata; the user's relationship with Google for their own Google account is governed by Google's own policy |
 | Retention | Until the user deletes the account, or the dormancy rule in `legal/PRIVACY.md` § 7 triggers |
-| Erasure route | `public.delete_account()` → hard `delete from auth.users` → FK cascade |
+| Erasure route | `public.delete_account()` → hard `delete from auth.users` → FK cascade (also removes the linked Google identity row in `auth.identities`). Note: deleting the FitPulse account does not touch the user's Google account, which is Google's and under the user's own control |
 
 ### P2 — Storing and displaying training and body-weight data (health data)
 
@@ -154,15 +154,18 @@ component, for a different period, and — unlike every other row in this record
 | Supabase, Inc. | Database, auth, API hosting | Ireland (`eu-west-1`) | DPA — **copy to be obtained, see § 5** | Not required |
 | Supabase, Inc. (email) | Transactional email | Not published; treat as US | Same DPA | SCCs |
 | Google LLC | Contact mailbox (Gmail) | United States | Google Data Processing Terms | SCCs |
+| Google LLC | **Identity provider for Google sign-in (independent controller, not a processor)** — only when a user chooses it | United States | n/a — independent controller; governed by Google's own terms, not an Art. 28 DPA with us | Disclosure limited to the sign-in event + metadata; user's own Google account governed by Google's policy |
 | GitHub, Inc. | Static file host (GitHub Pages) — serves the app's HTML/JS/CSS and legal pages | United States | GitHub Data Protection Agreement (incorporates SCCs) — see note | EU–US Data Privacy Framework + SCCs |
 
-No recipient receives app data for its own purposes — with one narrow exception: the static
-host (GitHub, Inc.) records request logs including visitor IP addresses for its own security,
-which it processes as an independent controller under its own privacy statement. It never
-receives any workout, weigh-in, account or consent row — only the ordinary metadata of a web
-request for the app's files. Nothing is sold or shared for
-cross-context behavioural advertising. There are no joint controllers and no sub-processor
-appointed by the controller directly.
+No recipient receives app data for its own purposes — with two narrow exceptions, both
+independent controllers under their own privacy statements rather than our processors: the
+static host (GitHub, Inc.) records request logs including visitor IP addresses for its own
+security, and Google LLC, **when a user chooses Google sign-in**, authenticates that user and
+learns the fact of a FitPulse sign-in. Neither ever receives any workout, weigh-in, account or
+consent row — GitHub receives only the ordinary metadata of a web request for the app's files,
+and Google receives only the sign-in event plus the metadata any Google login involves. Nothing
+is sold or shared for cross-context behavioural advertising. There are no joint controllers and
+no sub-processor appointed by the controller directly.
 
 ## 4. Technical and organisational security measures (Art. 30(1)(g), summary of Art. 32)
 

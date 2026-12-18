@@ -1,6 +1,6 @@
 # FitPulse Privātuma politika
 
-**Versija 1.1 · Spēkā no 2026. gada 4. septembra · Pēdējoreiz pārskatīts 2026. gada 21. oktobrī**
+**Versija 1.1 · Spēkā no 2026. gada 4. septembra · Pēdējoreiz pārskatīts 2026. gada 18. decembrī**
 
 <!-- internal:start -->
 > **Latvian convenience translation of PRIVACY.md.** English is the authoritative
@@ -100,6 +100,13 @@ iestādei.
 | Nedēļas treniņu mērķis | Iestatījumos | Neobligāti |
 | Treniņi — treniņa tips, datums, ilgums, brīva teksta piezīmes un katram vingrojumam piegājieni, atkārtojumi un svari | Katru reizi, kad pierakstāt sesiju | Neobligāti, taču tas ir lietotnes mērķis |
 | Ķermeņa svara ieraksti ar datumiem | Kad pierakstāt svēršanos | Neobligāti |
+
+**Ja izvēlaties pierakstīties ar Google** paroles vietā, mēs vispār neglabājam paroli. Google
+apstiprina, kas jūs esat, un nodod mums jūsu Google konta e-pasta adresi un Google konta
+identifikatoru, kas kopā kļūst par jūsu pieteikšanās datiem. Mēs no Google neprasām neko citu —
+ne jūsu kontaktus, ne Google profilu, ne citus Google datus — un mēs Google nenosūtām nevienu
+jūsu treniņu vai svēršanos. Pierakstīšanās ar Google ir neobligāta; pierakstīšanās ar e-pasta
+adresi un paroli darbojas tieši tāpat kā iepriekš. Par Google lomu šajā apmaiņā skatiet 6. sadaļu.
 
 ### 2.2 Automātiski ģenerēti dati
 
@@ -271,6 +278,17 @@ kuriem līgumiski ir aizliegts tos izmantot jebkam citam.
 | **GitHub, Inc.** (GitHub Pages) | Apkalpo lietotnes failus | Pieprasījumu žurnāli, tostarp IP adreses, ko GitHub glabā arī savas drošības nolūkos. Ne jūsu lietotnes dati | **Amerikas Savienotās Valstis**; skatiet 10. sadaļu |
 | **Supabase, Inc.** (iebūvētais e-pasta pakalpojums) | Sūta paroles atiestatīšanas un apstiprināšanas e-pastu | Jūsu e-pasta adresi un ziņojumu | Pakalpojumu sniedzējs to šim pakalpojumam nepublicē. Supabase, Inc. ir reģistrēta **Amerikas Savienotajās Valstīs**; skatiet 10. sadaļu |
 | **Google LLC** (Gmail) | Mitina pastkasti aiz mūsu kontaktadreses | Tikai to, ko jūs izvēlaties ievietot e-pastā mums. Lietotne tur neko nesūta, un tā neglabā jūsu treniņu, svēršanos vai konta kopiju | **Amerikas Savienotās Valstis**; skatiet 10. sadaļu |
+
+**Pierakstīšanās ar Google (neobligāti).** Ja izmantojat opciju "Turpināt ar Google", Google LLC
+jūs autentificē un paziņo mums jūsu Google konta e-pasta adresi, lai mēs varētu izveidot vai
+atrast jūsu kontu. Šajā apmaiņā Google darbojas kā **neatkarīgs pārzinis** attiecībā uz jūsu
+Google kontu — nevis kā mūsu apstrādātājs pēc mūsu norādījumiem — un apstrādā jūsu pierakstīšanos
+ar Google saskaņā ar [savu privātuma politiku](https://policies.google.com/privacy), ko mēs
+nekontrolējam. Mēs saņemam tikai jūsu e-pasta adresi un Google konta identifikatoru; Google mēs
+atklājam tikai to, ka esat pierakstījies FitPulse, ar parastajiem pierakstīšanās metadatiem
+(laiks, IP), kas pavada jebkuru pierakstīšanos Google. Google LLC atrodas **Amerikas Savienotajās
+Valstīs**; skatiet 10. sadaļu. Ja nevēlaties iesaistīt Google, pierakstieties ar e-pasta adresi
+un paroli.
 
 Mēs arī izpaudīsim datus, ja mums to likumīgi liks — derīgs tiesas rīkojums, orderis vai
 līdzvērtīgs juridisks process. **Mēs jūs informēsim pirms izpildes, ja vien mums to darīt

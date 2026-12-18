@@ -1,6 +1,6 @@
 # FitPulse Privacy Policy
 
-**Version 1.1 · Effective 4 September 2026 · Last reviewed 21 October 2026**
+**Version 1.1 · Effective 4 September 2026 · Last reviewed 18 December 2026**
 
 <!-- internal:start -->
 > **DRAFT — read this box before publishing.**
@@ -98,6 +98,13 @@ who handles health data, and we will produce it to a supervisory authority on re
 | Weekly workout goal | Settings | Optional |
 | Workouts — workout type, date, duration, free-text notes, and for each exercise the sets, reps and weights | Each time you log a session | Optional, but this is the app's purpose |
 | Body weight entries, with dates | When you log a weigh-in | Optional |
+
+**If you choose to sign in with Google** instead of setting a password, we do not store a
+password at all. Google confirms who you are and passes us the email address on your Google
+account, plus a Google account identifier, which together become your login. We ask Google
+for nothing else — not your contacts, your Google profile, or any other Google data — and we
+send Google none of your workouts or weigh-ins. Google sign-in is optional; signing in with an
+email address and password works exactly as before. See §6 for Google's role in that exchange.
 
 ### 2.2 Data generated automatically
 
@@ -265,6 +272,16 @@ contractually barred from using it for anything else.
 | **GitHub, Inc.** (GitHub Pages) | Serves the app's static files | Request logs including visitor IP addresses, which GitHub also keeps for its own security. Not your app data | **United States**; see §10 |
 | **Supabase, Inc.** (built-in email service) | Sends password-reset and confirmation email | Your email address and the message | Not published by the provider for this service. Supabase, Inc. is incorporated in the **United States**; see §10 |
 | **Google LLC** (Gmail) | Hosts the mailbox behind our contact address | Only what you choose to put in an email to us. Nothing is sent there by the app, and it holds no copy of your workouts, weigh-ins or account | **United States**; see §10 |
+
+**Sign in with Google (optional).** If you use the "Continue with Google" option, Google LLC
+authenticates you and tells us the email address on your Google account so we can create or
+find your account. In that exchange Google acts as an **independent controller** of your
+Google account — not as our processor on our instructions — and processes your use of Google
+sign-in under [its own privacy policy](https://policies.google.com/privacy), which we do not
+control. We receive only your email address and a Google account identifier; we disclose to
+Google only that you signed in to FitPulse, with the usual sign-in metadata (time, IP) that
+any Google login involves. Google LLC is in the **United States**; see §10. If you would
+rather not involve Google, sign in with an email address and password instead.
 
 We will also disclose data if we are legally compelled to — a valid court order, warrant,
 or equivalent legal process. **We will notify you before complying, unless we are legally

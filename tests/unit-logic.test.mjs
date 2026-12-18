@@ -32,7 +32,7 @@ const {
   MAX_EXERCISES_PER_WORKOUT, MAX_SETS_PER_EXERCISE,
   GOAL_MIN, GOAL_MAX, GOAL_DEFAULT,
   ACCENTS, FALLBACK_HEX,
-  consentRowsFor, needsReconsentFor, reconsentDue,
+  consentRowsFor, needsReconsentFor, reconsentDue, consentMissing, hasPasswordIdentity,
   POLICY_VERSION, TERMS_VERSION, POLICIES_EFFECTIVE_FROM, PRIVACY_URL, TERMS_URL,
 } = A;
 
@@ -292,6 +292,39 @@ eq('pick refuses toString', pick({ push: 1 }, 'toString'), undefined);
   // app. Asking late is a smaller failure than asking at the wrong moment.
   eq('reconsentDue: an unparseable effective date is never due', reconsentDue(Date.now(), 'not-a-date'), false);
   eq('reconsentDue: a missing effective date is never due', reconsentDue(Date.now(), ''), false);
+
+  // consentMissing — the OAuth (Google) sign-in gate. Distinct from needsReconsentFor:
+  // it asks "is any baseline grant absent", fires immediately (no effective-date gate),
+  // and must be false for a complete record and true the moment any of the three is gone.
+  eq('consentMissing: a complete record is not missing', consentMissing(full), false);
+  eq('consentMissing: no metadata at all is missing', consentMissing({}), true);
+  eq('consentMissing: null metadata is missing', consentMissing(null), true);
+  eq('consentMissing: a missing age confirmation is missing',
+    consentMissing({ ...full, age_confirmed_at: undefined }), true);
+  eq('consentMissing: a missing terms acceptance is missing',
+    consentMissing({ ...full, terms_accepted_at: undefined }), true);
+  eq('consentMissing: a missing health-data consent is missing',
+    consentMissing({ ...full, health_data_consent_at: undefined }), true);
+  // An unparseable timestamp drops its row (consentRowsFor rejects it), so it also reads
+  // as missing — the right answer: a garbage date is not evidence of consent.
+  eq('consentMissing: an unparseable timestamp counts as missing',
+    consentMissing({ ...full, age_confirmed_at: 'lol' }), true);
+  // Version staleness is NOT consentMissing's concern — that is needsReconsentFor's job.
+  // A current record with old versions still has all three grants, so it is not missing.
+  eq('consentMissing: a stale version is present, not missing (that is re-consent)',
+    consentMissing({ ...full, terms_version: '1.0' }), false);
+}
+
+// ── hasPasswordIdentity: email vs Google (password-less) accounts ─────────────
+{
+  const emailUser  = { identities: [{ provider: 'email' }] };
+  const googleUser = { identities: [{ provider: 'google' }] };
+  const linkedUser = { identities: [{ provider: 'google' }, { provider: 'email' }] };
+  eq('hasPasswordIdentity: an email account has a password', hasPasswordIdentity(emailUser), true);
+  eq('hasPasswordIdentity: a Google-only account has none', hasPasswordIdentity(googleUser), false);
+  eq('hasPasswordIdentity: an account linked to both has one', hasPasswordIdentity(linkedUser), true);
+  eq('hasPasswordIdentity: no identities array is treated as password-less', hasPasswordIdentity({}), false);
+  eq('hasPasswordIdentity: null user does not throw', hasPasswordIdentity(null), false);
 }
 
 // ── sanitizePrefs: every untrusted field is pinned to a known-good value ──────

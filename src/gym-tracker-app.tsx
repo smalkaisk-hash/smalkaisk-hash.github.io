@@ -1428,6 +1428,30 @@ const reconsentDue = (now: number = Date.now(), from: string = POLICIES_EFFECTIV
   return Number.isFinite(t) && now >= t;
 };
 
+// Is there NO baseline consent record on this account at all? This is deliberately
+// NOT `needsReconsentFor`: that one asks "did the user agree to the CURRENT versions",
+// and it is gated downstream by `reconsentDue()`/POLICIES_EFFECTIVE_FROM — so a future
+// effective date would let a brand-new, never-consented account straight through. This
+// one asks the prior question — "is any of the three required grants (health-data,
+// terms, age) missing or unparseable" — and the gate it drives fires IMMEDIATELY,
+// before any health data is processed.
+//
+// It exists for OAuth (Google) sign-in: there is no `signUp` call to attach the consent
+// metadata to, so the account arrives with none. An email/password signup always writes
+// all three timestamps in its signUp call, so this never fires for those accounts; it
+// only ever catches a first OAuth sign-in (and, correctly, any legacy account somehow
+// lacking the record). Reuses `consentRowsFor`, which already parses and validates each
+// timestamp, so "present but garbage" counts as missing exactly as it should.
+const consentMissing = (meta: any): boolean => consentRowsFor('', meta).length < 3;
+
+// Does this account have an email/password identity (so a password exists to change or
+// to re-authenticate with)? A Google-only account has a single `google` identity and no
+// password, which is why Settings hides the password/email-change cards and the delete
+// flow skips the signInWithPassword re-auth for it. Supabase lists every linked identity
+// on `user.identities`; an email+password account carries one with provider 'email'.
+const hasPasswordIdentity = (user: any): boolean =>
+  Array.isArray(user?.identities) && user.identities.some((i: any) => i?.provider === 'email');
+
 // ── Browser tab title ───────────────────────────────────────────────────────
 // There's no router, so without this every screen shares the one <title> baked
 // into index.html. `documentTitleFor` maps the active pre-render gate (or, past
@@ -3437,7 +3461,7 @@ const Segmented = ({ value, onChange, options }: any) => (
   </div>
 );
 
-const SettingsScreen = ({ prefs, updatePrefs, toggleHidden, theme, themeMode = 'dark', setThemeMode, onExport, onImport, onClearData, onSignOut, onChangePassword, onChangeEmail, onDeleteAccount, userEmail, consentAt, consentVersion, termsAt, termsVersion, onDone }: any) => {
+const SettingsScreen = ({ prefs, updatePrefs, toggleHidden, theme, themeMode = 'dark', setThemeMode, onExport, onImport, onClearData, onSignOut, onChangePassword, onChangeEmail, onDeleteAccount, userEmail, hasPassword = true, consentAt, consentVersion, termsAt, termsVersion, onDone }: any) => {
   const dashKeys = ['dash.stats', 'dash.muscle', 'dash.bodyweight', 'dash.log'];
   const progKeys = ['prog.muscle', 'prog.bodyweight', 'prog.exercise'];
   const [confirmingClear, setConfirmingClear] = useState(false);
@@ -3517,7 +3541,9 @@ const SettingsScreen = ({ prefs, updatePrefs, toggleHidden, theme, themeMode = '
   const [deletePw, setDeletePw]                 = useState('');
 
   const deleteAccount = async () => {
-    if (deleteBusy || !deletePw) return;
+    // A Google (password-less) account has no password to type, so the two-step confirm
+    // stands alone for it; a password account still must supply the current password.
+    if (deleteBusy || (hasPassword && !deletePw)) return;
     setDeleteBusy(true); setDeleteMsg(null);
     const err = await onDeleteAccount(deletePw);
     if (err) { setDeleteBusy(false); setDeleteMsg(err); setDeletePw(''); }
@@ -3747,17 +3773,28 @@ const SettingsScreen = ({ prefs, updatePrefs, toggleHidden, theme, themeMode = '
             <p className="text-xs text-faint mt-0.5">Your workouts sync to this account.</p>
           </div>
           <div className="flex flex-wrap gap-2">
-            <button onClick={() => (emailOpen ? closeEmail() : (closePw(), setEmailOpen(true)))} className={`${btnSecondary} flex items-center gap-2 px-3 py-2 text-sm`}>
-              <Mail size={14} /> Change email
-            </button>
-            <button onClick={() => (pwOpen ? closePw() : (closeEmail(), setPwOpen(true)))} className={`${btnSecondary} flex items-center gap-2 px-3 py-2 text-sm`}>
-              <KeyRound size={14} /> Change password
-            </button>
+            {/* A Google (OAuth) account has no password and its email is managed by
+                Google, so neither in-app change applies — hide both rather than offer a
+                control that can only fail. */}
+            {hasPassword && (
+              <>
+                <button onClick={() => (emailOpen ? closeEmail() : (closePw(), setEmailOpen(true)))} className={`${btnSecondary} flex items-center gap-2 px-3 py-2 text-sm`}>
+                  <Mail size={14} /> Change email
+                </button>
+                <button onClick={() => (pwOpen ? closePw() : (closeEmail(), setPwOpen(true)))} className={`${btnSecondary} flex items-center gap-2 px-3 py-2 text-sm`}>
+                  <KeyRound size={14} /> Change password
+                </button>
+              </>
+            )}
             <button onClick={() => onSignOut && onSignOut()} className={`${btnSecondary} flex items-center gap-2 px-3 py-2 text-sm`}>
               <LogOut size={14} /> Sign out
             </button>
           </div>
         </div>
+
+        {!hasPassword && (
+          <p className="text-xs text-faint mt-2">You sign in with Google, so there's no password or email to change here — manage those in your Google account.</p>
+        )}
 
         {emailOpen && (
           <form className="mt-4 pt-4 border-t border-line flex flex-col gap-3" onSubmit={e => { e.preventDefault(); saveEmail(); }}>
@@ -3867,19 +3904,23 @@ const SettingsScreen = ({ prefs, updatePrefs, toggleHidden, theme, themeMode = '
         ) : (
           <div className="flex flex-col gap-2">
             <p className="text-sm text-ink">Permanently delete your account and all its data? This can't be undone.</p>
-            <label htmlFor="delete-pw" className="text-xs text-muted">Enter your password to confirm.</label>
-            <input
-              id="delete-pw"
-              type="password"
-              autoComplete="current-password"
-              value={deletePw}
-              onChange={e => setDeletePw(e.target.value)}
-              className={`${input} w-full py-2 text-sm`}
-            />
+            {hasPassword && (
+              <>
+                <label htmlFor="delete-pw" className="text-xs text-muted">Enter your password to confirm.</label>
+                <input
+                  id="delete-pw"
+                  type="password"
+                  autoComplete="current-password"
+                  value={deletePw}
+                  onChange={e => setDeletePw(e.target.value)}
+                  className={`${input} w-full py-2 text-sm`}
+                />
+              </>
+            )}
             <div className="flex gap-2">
               <button
                 onClick={deleteAccount}
-                disabled={deleteBusy || !deletePw}
+                disabled={deleteBusy || (hasPassword && !deletePw)}
                 className={`${btnDanger} flex items-center gap-2 px-3 py-2 text-sm disabled:opacity-50`}
               >
                 {deleteBusy ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
@@ -4167,6 +4208,21 @@ const LoginScreen = () => {
     // success → onAuthStateChange sets the session and the gate falls through.
   };
 
+  // Google OAuth. Deliberately carries NO consent ticks: a full-page redirect to Google
+  // and back can't reliably preserve checkbox state, and an account created this way has
+  // no signUp call to attach the consent metadata to. Consent is enforced on return by
+  // the ConsentScreen gate (which fires whenever `consentMissing` is true), so this
+  // button only starts the flow. On success the browser navigates away to Google and we
+  // never return here; we only land back on an error.
+  const signInWithGoogle = async () => {
+    setStatus('working'); setErrMsg('');
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: 'google',
+      options: { redirectTo: window.location.origin },
+    });
+    if (error) { setStatus('error'); setErrMsg(authErrorText(error)); }
+  };
+
   const signUp = async () => {
     // The consent + acceptance record. Written as user metadata in the same call that
     // creates the account, so it exists before any settings row does and survives an
@@ -4391,6 +4447,28 @@ const LoginScreen = () => {
 
         {status === 'error' && <p className="text-xs text-crit mt-2">{errMsg}</p>}
 
+        {/* ── Continue with Google ── No consent ticks here on purpose: they can't
+            survive the redirect, so the ConsentScreen gate collects them on return. */}
+        <div className="flex items-center gap-3 my-4">
+          <div className="h-px bg-line flex-1" />
+          <span className="text-xs text-faint">or</span>
+          <div className="h-px bg-line flex-1" />
+        </div>
+        <button
+          type="button"
+          onClick={signInWithGoogle}
+          disabled={busy}
+          className={`${btnSecondary} w-full p-3 flex items-center justify-center gap-2.5 disabled:opacity-50`}
+        >
+          <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+            <path fill="#4285F4" d="M17.64 9.2c0-.637-.057-1.251-.164-1.84H9v3.481h4.844a4.14 4.14 0 0 1-1.796 2.716v2.258h2.908c1.702-1.567 2.684-3.874 2.684-6.615z"/>
+            <path fill="#34A853" d="M9 18c2.43 0 4.467-.806 5.956-2.18l-2.908-2.259c-.806.54-1.837.86-3.048.86-2.344 0-4.328-1.584-5.036-3.711H.957v2.332A8.997 8.997 0 0 0 9 18z"/>
+            <path fill="#FBBC05" d="M3.964 10.71A5.41 5.41 0 0 1 3.682 9c0-.593.102-1.17.282-1.71V4.958H.957A8.996 8.996 0 0 0 0 9c0 1.452.348 2.827.957 4.042l3.007-2.332z"/>
+            <path fill="#EA4335" d="M9 3.58c1.321 0 2.508.454 3.44 1.345l2.582-2.58C13.463.891 11.426 0 9 0A8.997 8.997 0 0 0 .957 4.958L3.964 7.29C4.672 5.163 6.656 3.58 9 3.58z"/>
+          </svg>
+          {busy ? 'Please wait…' : 'Continue with Google'}
+        </button>
+
         {mode === 'signin' && (
           <button
             type="button"
@@ -4580,7 +4658,7 @@ const OnboardingScreen = ({ initialPrefs, onDone }: any) => {
 // "published text describes behaviour the code does not have" failure the rest of this
 // change exists to clear out. So the full two-step, password-confirmed deletion lives
 // here too, alongside the out-of-app route for anyone who cannot complete it.
-const ReconsentScreen = ({ onAccept, onSignOut, onExport, onDeleteAccount }: any) => {
+const ReconsentScreen = ({ onAccept, onSignOut, onExport, onDeleteAccount, hasPassword = true }: any) => {
   const [accepted, setAccepted] = useState(false);
   const [consent, setConsent]   = useState(false);
   const [busy, setBusy]         = useState(false);
@@ -4603,7 +4681,9 @@ const ReconsentScreen = ({ onAccept, onSignOut, onExport, onDeleteAccount }: any
   };
 
   const remove = async () => {
-    if (deleteBusy || !deletePw || !onDeleteAccount) return;
+    // A Google (password-less) account has no password to confirm with, so the typed
+    // confirmation stands alone there; a password account still must supply it.
+    if (deleteBusy || (hasPassword && !deletePw) || !onDeleteAccount) return;
     setDeleteBusy(true); setDeleteMsg(null);
     const msg = await onDeleteAccount(deletePw);
     // On success the account is gone and the app signs out, so this screen unmounts —
@@ -4698,20 +4778,194 @@ const ReconsentScreen = ({ onAccept, onSignOut, onExport, onDeleteAccount }: any
           ) : (
             <div className="flex flex-col gap-2 mt-3">
               <p className="text-xs text-ink">Permanently delete your account and all its data? This can't be undone — export first if you want a copy.</p>
-              <label htmlFor="reconsent-delete-pw" className="text-xs text-muted">Enter your password to confirm.</label>
-              <input
-                id="reconsent-delete-pw"
-                type="password"
-                autoComplete="current-password"
-                value={deletePw}
-                onChange={e => setDeletePw(e.target.value)}
-                className={`${input} w-full py-2 text-sm`}
-              />
+              {hasPassword && (
+                <>
+                  <label htmlFor="reconsent-delete-pw" className="text-xs text-muted">Enter your password to confirm.</label>
+                  <input
+                    id="reconsent-delete-pw"
+                    type="password"
+                    autoComplete="current-password"
+                    value={deletePw}
+                    onChange={e => setDeletePw(e.target.value)}
+                    className={`${input} w-full py-2 text-sm`}
+                  />
+                </>
+              )}
               <div className="flex gap-2">
                 <button
                   type="button"
                   onClick={remove}
-                  disabled={deleteBusy || !deletePw}
+                  disabled={deleteBusy || (hasPassword && !deletePw)}
+                  className={`${btnDanger} flex items-center gap-2 px-3 py-2 text-sm disabled:opacity-50`}
+                >
+                  {deleteBusy ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
+                  {deleteBusy ? 'Deleting…' : 'Delete permanently'}
+                </button>
+                <button type="button" onClick={() => { setConfirmingDelete(false); setDeletePw(''); }} disabled={deleteBusy} className={`${btnSecondary} px-3 py-2 text-sm`}>Cancel</button>
+              </div>
+            </div>
+          )}
+          {deleteMsg && <p className="text-xs text-crit mt-2">{deleteMsg}</p>}
+        </div>
+
+        <button type="button" onClick={() => onSignOut && onSignOut()} className="w-full text-xs text-muted hover:text-ink mt-3">
+          Sign out instead
+        </button>
+      </form>
+    </AuthShell>
+  );
+};
+
+// ─── ConsentScreen ──────────────────────────────────────────────────────────────
+// The first-consent counterpart to ReconsentScreen, for an account that arrived with
+// NO consent record — which in practice means a Google (OAuth) sign-in, since there is
+// no signUp call to attach the two ticks + age confirmation to. It is a pre-render gate
+// placed BEFORE onboarding, so a Google user agrees to the Terms and gives explicit
+// Art. 9 health-data consent before a single row of health data is processed (onboarding
+// itself collects gender). The copy and the two separate boxes mirror LoginScreen's
+// signup block exactly — they are legally load-bearing (TERMS.md § 3.1 defines
+// acceptance; GDPR Art. 9(2)(a) requires specific health-data consent; MHMDA § 19.373.010
+// forbids folding the two together), so neither box is ever pre-ticked. onAccept writes
+// the same metadata an email signup writes (including age_confirmed_at), and the existing
+// consent-evidence effect then files the matching append-only `consents` rows.
+//
+// It carries the same Export + account-deletion escape hatches as ReconsentScreen for the
+// same reason: a user who will not consent must still be able to exercise Art. 15/20 and
+// withdraw (delete), and signing out leaves every row on the server, so it is not a
+// withdrawal. `hasPassword` is false for a Google-only account, so the delete confirmation
+// stands on the typed confirmation alone.
+const ConsentScreen = ({ onAccept, onSignOut, onExport, onDeleteAccount, hasPassword = true }: any) => {
+  const [accepted, setAccepted] = useState(false);
+  const [consent, setConsent]   = useState(false);
+  const [busy, setBusy]         = useState(false);
+  const [err, setErr]           = useState('');
+  const [exportErr, setExportErr] = useState<string | null>(null);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [deletePw, setDeletePw]                 = useState('');
+  const [deleteBusy, setDeleteBusy]             = useState(false);
+  const [deleteMsg, setDeleteMsg]               = useState<string | null>(null);
+
+  const submit = async () => {
+    if (busy || !accepted || !consent) return;
+    setBusy(true); setErr('');
+    const msg = await onAccept();
+    setBusy(false);
+    if (msg) setErr(msg);
+  };
+
+  const remove = async () => {
+    if (deleteBusy || (hasPassword && !deletePw) || !onDeleteAccount) return;
+    setDeleteBusy(true); setDeleteMsg(null);
+    const msg = await onDeleteAccount(deletePw);
+    if (msg) { setDeleteBusy(false); setDeleteMsg(msg); setDeletePw(''); }
+  };
+
+  return (
+    <AuthShell>
+      <AuthHeader />
+      <form className={`${card} p-6`} onSubmit={e => { e.preventDefault(); submit(); }}>
+        <p className="text-sm text-ink font-medium text-center mb-1">One more step</p>
+        <p className="text-xs text-muted text-center mb-5">
+          Before we set up your profile, please accept our terms and confirm your consent. Nothing is
+          stored about you until you do.
+        </p>
+
+        {/* Box 1 — the contract + age floor, exactly as LoginScreen's signup box 1. */}
+        <label htmlFor="consent-terms" className="flex items-start gap-2.5 cursor-pointer">
+          <input
+            id="consent-terms"
+            type="checkbox"
+            checked={accepted}
+            onChange={e => setAccepted(e.target.checked)}
+            className="mt-0.5 h-4 w-4 shrink-0 accent-accent cursor-pointer"
+          />
+          <span className="text-xs text-muted leading-relaxed">
+            I'm {MIN_AGE} or older and I accept the{' '}
+            <a href={TERMS_URL} target="_blank" rel="noopener noreferrer" className="text-accent hover:brightness-110">Terms of Service</a>
+            {' '}and the{' '}
+            <a href={PRIVACY_URL} target="_blank" rel="noopener noreferrer" className="text-accent hover:brightness-110">Privacy Policy</a>.
+          </span>
+        </label>
+
+        {/* Box 2 — explicit health-data consent, exactly as LoginScreen's signup box 2. */}
+        <label htmlFor="consent-health" className="flex items-start gap-2.5 mt-3 cursor-pointer">
+          <input
+            id="consent-health"
+            type="checkbox"
+            checked={consent}
+            onChange={e => setConsent(e.target.checked)}
+            className="mt-0.5 h-4 w-4 shrink-0 accent-accent cursor-pointer"
+          />
+          <span className="text-xs text-muted leading-relaxed">
+            I explicitly consent to FitPulse storing the health data I log — my body weight,
+            my training history, and my gender if I choose to give it — for the sole purpose
+            of showing me my own history. It is never sold, shared or advertised against.
+            I can withdraw consent at any time by deleting my account.
+          </span>
+        </label>
+
+        {err && <p className="text-xs text-crit mt-3">{err}</p>}
+
+        <button
+          type="submit"
+          disabled={busy || !accepted || !consent}
+          className={`${btnPrimary} w-full p-3 mt-5 flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed`}
+        >
+          {busy ? <Loader2 size={16} className="animate-spin" /> : null}
+          {busy ? 'Saving…' : 'Agree and continue'}
+        </button>
+
+        <div className="mt-4 pt-4 border-t border-line">
+          <p className="text-xs text-muted leading-relaxed">
+            You don't have to agree. If you would rather not, you can export anything already on your
+            account, or delete it — both work whether or not you accept.
+          </p>
+          <button
+            type="button"
+            onClick={() => setExportErr(onExport?.() ?? null)}
+            className={`${btnSecondary} w-full p-2.5 mt-3 flex items-center justify-center gap-2 text-sm`}
+          >
+            <Download size={14} /> Export my data
+          </button>
+          {exportErr && <p className="text-xs text-crit mt-2">{exportErr}</p>}
+
+          {!confirmingDelete ? (
+            <>
+              <button
+                type="button"
+                onClick={() => { setConfirmingDelete(true); setDeleteMsg(null); }}
+                className="w-full text-xs text-muted hover:text-crit mt-3"
+              >
+                Or delete my account and all its data
+              </button>
+              <p className="text-xs text-faint mt-2 text-center">
+                Can't complete it here?{' '}
+                <a href={DELETE_REQUEST_URL} target="_blank" rel="noopener noreferrer" className="text-accent hover:brightness-110">
+                  Request deletion another way
+                </a>.
+              </p>
+            </>
+          ) : (
+            <div className="flex flex-col gap-2 mt-3">
+              <p className="text-xs text-ink">Permanently delete your account and all its data? This can't be undone — export first if you want a copy.</p>
+              {hasPassword && (
+                <>
+                  <label htmlFor="consent-delete-pw" className="text-xs text-muted">Enter your password to confirm.</label>
+                  <input
+                    id="consent-delete-pw"
+                    type="password"
+                    autoComplete="current-password"
+                    value={deletePw}
+                    onChange={e => setDeletePw(e.target.value)}
+                    className={`${input} w-full py-2 text-sm`}
+                  />
+                </>
+              )}
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={remove}
+                  disabled={deleteBusy || (hasPassword && !deletePw)}
                   className={`${btnDanger} flex items-center gap-2 px-3 py-2 text-sm disabled:opacity-50`}
                 >
                   {deleteBusy ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
@@ -5274,8 +5528,15 @@ const GymTrackerApp = () => {
         // Captured before migration reassigns settingsRow below.
         const isFirstLogin = !settingsRow;
 
+        // Migration pushes this device's local cache up to a brand-new server account —
+        // a health-data WRITE, so it must not run before the account has consented. A
+        // Google (OAuth) account arrives with no consent record and sits on the
+        // ConsentScreen gate; recordInitialConsent calls reHydrate() once consent is
+        // recorded, which re-runs this effect and lets the migration happen then. Email
+        // signups already carry consent from their signUp call, so this never delays them.
         let migrated = false;
-        if (workoutRows.length === 0 && bwRows.length === 0 && !settingsRow) {
+        if (workoutRows.length === 0 && bwRows.length === 0 && !settingsRow
+            && !consentMissing(session.user?.user_metadata)) {
           const m = await migrateLocalToServer(session.user.id);
           if (m) { workoutRows = m.workoutRows; bwRows = m.bwRows; settingsRow = m.settingsRow; migrated = true; }
         }
@@ -5528,6 +5789,11 @@ const GymTrackerApp = () => {
     // not KNOW whether a settings row exists, and writing one would permanently
     // suppress onboarding for a brand-new account (its absence is the sentinel).
     if (!hydrated || hydrateFailed || !session || needsOnboarding) return;
+    // A Google (OAuth) account sits on the ConsentScreen gate (ahead of onboarding) with
+    // no consent record yet — no health data (a prefs-bearing settings row) may be
+    // written before it consents. `needsOnboarding` is already true there too, so this
+    // is belt-and-braces, but it makes the invariant explicit.
+    if (consentMissing(session.user?.user_metadata)) return;
     const t = setTimeout(() => {
       supabase.from('settings')
         .upsert({ user_id: session.user.id, weekly_goal: weeklyGoal, prefs, updated_at: new Date().toISOString() })
@@ -6105,6 +6371,39 @@ const GymTrackerApp = () => {
     return null;
   };
 
+  // First-ever consent, for an account that arrived without the record — a Google
+  // (OAuth) sign-in, where there was no signUp call to carry it. Writes the SAME
+  // metadata shape an email signup writes, including `age_confirmed_at` (which
+  // acceptCurrentPolicies deliberately omits, because by then age was already
+  // confirmed once). updateUser emits USER_UPDATED, which onAuthStateChange turns into
+  // a fresh session with the new metadata, so the ConsentScreen gate — which reads
+  // `consentMissing(session.user.user_metadata)` directly — falls through on its own.
+  // The consent-evidence effect then files the matching append-only `consents` rows.
+  const recordInitialConsent = async (): Promise<string | null> => {
+    const now = new Date().toISOString();
+    const { error } = await supabase.auth.updateUser({
+      data: {
+        health_data_consent_at: now,
+        health_data_consent_version: POLICY_VERSION,
+        terms_accepted_at: now,
+        terms_version: TERMS_VERSION,
+        age_confirmed_at: now,
+      },
+    });
+    if (error) {
+      console.error('Initial consent failed', error);
+      reportError(error, { at: 'recordInitialConsent' });
+      return authErrorText(error);
+    }
+    // Re-run hydrate now that consent exists. USER_UPDATED refreshes the session and
+    // drops the gate on its own, but the hydrate effect is keyed on the user id (which
+    // did not change), so without this the one-time local→server migration — deliberately
+    // skipped above while consent was missing — would never run for a first OAuth sign-in
+    // that had local data to migrate. reHydrate bumps the nonce the effect also keys on.
+    reHydrate();
+    return null;
+  };
+
   // Permanently delete the signed-in user's account. The server-side
   // delete_account() RPC (see schema.sql) removes their auth.users row; the
   // cascade FKs wipe every workout/weigh-in/setting. Returns null on success or
@@ -6116,13 +6415,21 @@ const GymTrackerApp = () => {
     // has it) was previously enough to invoke it. Re-signing in with the same email
     // proves the person at the keyboard knows the password; it refreshes the session
     // rather than creating a second one, so the RPC below still runs as this user.
-    const email = session?.user?.email;
+    //
+    // A Google (OAuth) account has no password to re-sign-in with, so that proof is not
+    // available for it — the session plus the explicit in-app confirmation is the gate,
+    // the same way the Consent/Reconsent delete hatch confirms without a password field.
+    // The signInWithPassword guard is therefore skipped only for a password-less account.
+    const user = session?.user;
+    const email = user?.email;
     if (!email) return 'You need to be signed in to delete your account.';
-    const { error: authErr } = await supabase.auth.signInWithPassword({ email, password });
-    // Map properly rather than blaming the password for everything: this endpoint is
-    // rate-limited, so a retry after one typo would otherwise report "incorrect
-    // password" for the CORRECT password, and an offline attempt would say the same.
-    if (authErr) return authErrorText(authErr);
+    if (hasPasswordIdentity(user)) {
+      const { error: authErr } = await supabase.auth.signInWithPassword({ email, password });
+      // Map properly rather than blaming the password for everything: this endpoint is
+      // rate-limited, so a retry after one typo would otherwise report "incorrect
+      // password" for the CORRECT password, and an offline attempt would say the same.
+      if (authErr) return authErrorText(authErr);
+    }
 
     const { error } = await supabase.rpc('delete_account');
     if (error) {
@@ -6309,6 +6616,26 @@ const GymTrackerApp = () => {
   if (!authReady)       return <FullScreenLoader />;
   if (recovery)         return <ResetPasswordScreen onDone={() => setRecovery(false)} onSignOut={signOut} />;
   if (!session && !DEV_AUTH_BYPASS) return <LoginScreen />;
+  // No baseline consent record on this account at all — in practice a Google (OAuth)
+  // sign-in, which has no signUp call to carry the two ticks + age confirmation. Placed
+  // BEFORE onboarding (which collects gender, itself health data) and before any write-
+  // back, so not a single row of health data is processed until the user has accepted
+  // the Terms and given explicit Art. 9 consent. An email/password account always wrote
+  // this record at signup, so it never reaches here. Derived straight from the session
+  // metadata, so it needs no hydrate — and `recordInitialConsent` refreshes the session,
+  // which drops the gate. `userHasPassword` lets its delete hatch skip the password field.
+  const userHasPassword = hasPasswordIdentity(session?.user);
+  if (session && consentMissing(session.user?.user_metadata)) {
+    return (
+      <ConsentScreen
+        onAccept={recordInitialConsent}
+        onSignOut={signOut}
+        onExport={exportData}
+        onDeleteAccount={deleteAccount}
+        hasPassword={userHasPassword}
+      />
+    );
+  }
   // `needsOnboarding` is set asynchronously by the hydrate effect (after it learns
   // there's no server settings row), so until hydrate resolves the render would fall
   // through to the dashboard and flash it. Show a NEUTRAL loader during that window —
@@ -6340,6 +6667,7 @@ const GymTrackerApp = () => {
         // Withdrawing consent has to be reachable from the screen that asks for it —
         // Settings is behind this gate, and signing out deletes nothing (Art. 7(3)).
         onDeleteAccount={deleteAccount}
+        hasPassword={userHasPassword}
       />
     );
   }
@@ -6767,6 +7095,7 @@ const GymTrackerApp = () => {
           theme={theme} themeMode={mode} setThemeMode={setMode}
           onExport={exportData} onImport={importData} onClearData={clearAllData}
           onSignOut={signOut} onChangePassword={changePassword} onChangeEmail={changeEmail} onDeleteAccount={deleteAccount} userEmail={session?.user?.email}
+          hasPassword={userHasPassword}
           consentAt={session?.user?.user_metadata?.health_data_consent_at}
           consentVersion={session?.user?.user_metadata?.health_data_consent_version}
           termsAt={session?.user?.user_metadata?.terms_accepted_at}

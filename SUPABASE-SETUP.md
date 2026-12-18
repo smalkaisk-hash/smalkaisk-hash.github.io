@@ -143,3 +143,56 @@ floor applies to sign-ups, password changes and resets.
 Re-run the security advisor after saving; `auth_leaked_password_protection` should no
 longer appear. Then record the date in `compliance/DECISIONS-AND-ASSESSMENTS.md` § 5, which
 tracks the other pre-launch facts that the published documents depend on.
+
+---
+
+## Step 5 — Enable Google sign-in ("Continue with Google")
+
+**Why it is not just a toggle:** the app already ships the "Continue with Google" button and
+a post-OAuth **consent gate** (it collects the same Terms + health-data consent + age-18
+confirmation an email sign-up collects, before any data is processed). But the button does
+nothing until the Google provider is configured here, and **`legal/PRIVACY.md` §§ 2.1 and 6
+now disclose Google sign-in as an available option** — so until this step is done, the
+published policy describes a sign-in method that doesn't work. That mismatch is tracked as
+an unverified claim (`google_signin_live`) in [compliance/verified.json](compliance/verified.json),
+so `npm run check:claims` fails on purpose until you finish this and tick it.
+
+This also depends on **Step 1 / the `auth_redirect_urls` launch decision**: the OAuth
+callback is validated against the same Redirect-URL allow-list, so it cannot work while that
+list is still `http://localhost:5173` for a real deployed user.
+
+### A. Google Cloud (create the OAuth client)
+1. In the [Google Cloud console](https://console.cloud.google.com/), create (or pick) a
+   project, then **APIs & Services → OAuth consent screen**: set it up as **External**, add
+   the app name, support email, and — required by Google — the **privacy-policy URL** (your
+   published `/privacy.html`) and the homepage/terms URLs.
+2. **APIs & Services → Credentials → Create credentials → OAuth client ID → Web application.**
+3. Under **Authorized redirect URIs**, add the Supabase callback **exactly**:
+   ```
+   https://dhxsamkaqszffajcwuzn.supabase.co/auth/v1/callback
+   ```
+4. Save, and copy the generated **Client ID** and **Client secret**.
+
+### B. Supabase (enable the provider)
+Dashboard → **Authentication → Sign In / Providers → Google**
+Direct link: https://supabase.com/dashboard/project/dhxsamkaqszffajcwuzn/auth/providers
+1. Toggle **Google** on.
+2. Paste the **Client ID** and **Client secret** from step A.
+3. Save.
+
+### C. Redirect URLs
+Confirm the **Site URL** and **Redirect URLs** allow-list (Step 1) include the deployed app
+origin — the same list the email links use. Google sign-in returns to
+`window.location.origin`, so that origin must be on the list, not just `localhost`.
+
+### Verify
+Open the deployed app, click **Continue with Google**, complete the Google prompt, and
+confirm you land on the **consent screen** (two ticks + age), then — after agreeing —
+onboarding and the app. As a signed-in Google user, open **Settings** and confirm the
+Change-password / Change-email cards are hidden (a Google account has no password) and that
+**Delete account** still works. Then set `verified` for `google_signin_live` in
+`compliance/verified.json` to today's date, which clears `npm run check:claims`.
+
+> Branding: Google requires the button to follow its **Sign in with Google** guidelines
+> (the wording and the multi-colour "G" mark the app already uses). Don't restyle it into a
+> plain button.
