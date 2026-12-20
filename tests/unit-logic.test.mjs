@@ -323,8 +323,55 @@ eq('pick refuses toString', pick({ push: 1 }, 'toString'), undefined);
   eq('hasPasswordIdentity: an email account has a password', hasPasswordIdentity(emailUser), true);
   eq('hasPasswordIdentity: a Google-only account has none', hasPasswordIdentity(googleUser), false);
   eq('hasPasswordIdentity: an account linked to both has one', hasPasswordIdentity(linkedUser), true);
-  eq('hasPasswordIdentity: no identities array is treated as password-less', hasPasswordIdentity({}), false);
-  eq('hasPasswordIdentity: null user does not throw', hasPasswordIdentity(null), false);
+  // app_metadata.providers is the second server-set source — GoTrue always populates it,
+  // so it answers even if `identities` is somehow absent, and it cannot be forged.
+  eq('hasPasswordIdentity: app_metadata providers (email) alone counts',
+    hasPasswordIdentity({ app_metadata: { providers: ['email'] } }), true);
+  eq('hasPasswordIdentity: app_metadata providers (google) alone is password-less',
+    hasPasswordIdentity({ app_metadata: { providers: ['google', ] } }), false);
+  eq('hasPasswordIdentity: email in providers but not identities still counts',
+    hasPasswordIdentity({ identities: [{ provider: 'google' }], app_metadata: { providers: ['google', 'email'] } }), true);
+  // The failure direction is deliberate: with NO identity signal at all we cannot tell, so
+  // we fail SAFE to "has password" — the delete keeps its password re-auth rather than
+  // skipping proof-of-knowledge on a session token alone. (A real session always carries
+  // app_metadata.providers, so this is belt-and-braces, not a path a Google user hits.)
+  eq('hasPasswordIdentity: no identity signal at all fails safe to has-password', hasPasswordIdentity({}), true);
+  eq('hasPasswordIdentity: null user does not throw and is not a password account', hasPasswordIdentity(null), false);
+}
+
+// ── Consent state-machine invariants (the OAuth / re-consent gates) ───────────
+// consentMissing (baseline grant absent, fires now) and needsReconsentFor (versions
+// stale, fires only once in force) are NOT mutually consistent predicates. An account
+// can be consentMissing while NOT reconsent-due, so the ORDER they gate in is an
+// invariant: consentMissing must be evaluated first (its screen renders before the
+// re-consent screen), or an account missing only one baseline grant but carrying current
+// versions would fall through the re-consent gate and never be asked for first consent.
+{
+  // Missing only the age grant, but both versions current. Illegal to let this reach the
+  // app: it has no complete consent record, yet needsReconsentFor sees matching versions.
+  const missingAgeCurrentVersions = {
+    health_data_consent_at: '2026-01-01T00:00:00.000Z', health_data_consent_version: POLICY_VERSION,
+    terms_accepted_at: '2026-01-01T00:00:00.000Z', terms_version: TERMS_VERSION,
+    // age_confirmed_at deliberately absent
+  };
+  eq('invariant: missing-age + current-versions IS consentMissing',
+    consentMissing(missingAgeCurrentVersions), true);
+  eq('invariant: …and is NOT reconsent-due — so gate order (consent before reconsent) is load-bearing',
+    needsReconsentFor(missingAgeCurrentVersions), false);
+
+  // Post-first-consent invariant: the exact metadata recordInitialConsent writes (all
+  // three grants + the current versions) must leave the account in NEITHER gate, or a
+  // Google user would bounce from the consent screen straight into a second gate.
+  const now = new Date().toISOString();
+  const afterInitialConsent = {
+    health_data_consent_at: now, health_data_consent_version: POLICY_VERSION,
+    terms_accepted_at: now, terms_version: TERMS_VERSION,
+    age_confirmed_at: now,
+  };
+  eq('invariant: after recordInitialConsent the account is not consentMissing',
+    consentMissing(afterInitialConsent), false);
+  eq('invariant: after recordInitialConsent the account is not reconsent-due',
+    needsReconsentFor(afterInitialConsent), false);
 }
 
 // ── sanitizePrefs: every untrusted field is pinned to a known-good value ──────

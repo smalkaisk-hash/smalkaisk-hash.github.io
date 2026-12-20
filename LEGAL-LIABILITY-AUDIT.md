@@ -1087,3 +1087,59 @@ Read that as "the questions were asked and answered", not "the work is done" —
 (see § 'Rename (trademark_clearance)'). `legal:release` (4 placeholders, all the unchosen
 static host) and `check:claims` (1 unverified claim, the auth-log purge) still fail by
 design, per B1 and the auth-log purge claim.
+
+---
+
+# Part H — Google ("Continue with Google") sign-in (recorded 2026-12-20)
+
+OAuth sign-in was added (`src/gym-tracker-app.tsx`, commit `ba21ea7`) with a `ConsentScreen`
+pre-render gate that collects the same two tick-boxes + age confirmation an email signup
+records, since an OAuth account arrives with no `signUp` call to carry them. A deep review on
+2026-12-20 traced the gate ordering, the consent-evidence mirror, and the password-less delete
+path, and found no blocking defect. Two items remain outstanding; both are tracked here rather
+than as `launch-decisions.json` entries because neither is an unanswerable launch *question* —
+one is a live-path verification, the other an accepted, time-boxed risk.
+
+## H1. Verified live at the database layer, NOT yet for a new OAuth-only user ⚠ *verification gap*
+
+`compliance/verified.json` → `google_signin_live` is marked verified 2026-12-20, and the claim
+it gates — *"Sign in with Google (optional)" is available and Google LLC authenticates those
+users* — is genuinely true: the provider is enabled (`external.google=true`) and a real sign-in
+completed on the production origin. **But that one sign-in auto-linked to a pre-existing email
+account** (Supabase links an OAuth identity when the email matches a verified one), so it went
+straight in and **never rendered the `ConsentScreen`.** A live read of `auth.users` on 2026-12-20
+confirms this directly: every account is `providers: ['email']` or auto-linked `['email','google']`
+— **there is no `['google']`-only account in prod**, so the new-user consent gate has never
+executed end-to-end against the real backend.
+
+What *is* verified live (2026-12-20, via the DB): the evidence table `public.consents` the gate
+writes to is correct — RLS on, `INSERT`+`SELECT` policies only (no `UPDATE`, no `DELETE`, so
+append-only by construction), the `consents_stamp_trg` server-stamp trigger (`0007`) present, and
+the column shape the mirror inserts (`user_id, kind, version, granted_at, document`) accepted.
+The client ConsentScreen render + metadata write for an OAuth-only account is covered only by the
+`consentMissing`/`recordInitialConsent` unit assertions and the fuzz source guards.
+
+**Outstanding:** one real new-account Google sign-in with an email that matches no existing
+account (or delete the auto-linked test account first), confirming the `ConsentScreen` renders,
+`Agree and continue` records the metadata, and three rows land in `public.consents` for that uid.
+Then this is fully verified rather than verified-by-proxy.
+
+## H2. `localhost` left in the Supabase redirect allow list — accepted, revisit before acquisition ⚠ *accepted risk, time-boxed*
+
+`http://localhost:5173/**` stays in `uri_allow_list` for local development, which leaves the
+residual token-to-localhost redirect path the 2026-08-05 security review flagged. Retaining it is
+an accepted convenience tradeoff on a pre-launch project (recorded in
+`compliance/launch-decisions.json` → `auth_redirect_urls.outcome`). **Outstanding:** before real
+user acquisition, move local development to a separate dev Supabase project so prod's allow list
+contains only the production origin. Not wired as a build gate because it is a time-boxed accepted
+risk, not an open question.
+
+## H3. Hardening applied the same day (code, not legal)
+
+- `hasPasswordIdentity` now reads BOTH server-set sources (`identities` **and**
+  `app_metadata.providers`, the latter present on every prod user) and **fails safe to
+  "has password"** when neither is present — so the account-deletion password re-auth is skipped
+  only on positive evidence of a password-less account, never on absent identity data. Unit-tested.
+- Clarifying comments added where the review flagged latent timing assumptions: the one-time
+  local→server migration's reliance on `reHydrate()` ordering for OAuth (a belt-and-braces, not a
+  reachable, path), and the `window.location.origin` redirect's dependence on an origin-root deploy.

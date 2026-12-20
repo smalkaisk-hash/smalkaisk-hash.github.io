@@ -1444,13 +1444,33 @@ const reconsentDue = (now: number = Date.now(), from: string = POLICIES_EFFECTIV
 // timestamp, so "present but garbage" counts as missing exactly as it should.
 const consentMissing = (meta: any): boolean => consentRowsFor('', meta).length < 3;
 
-// Does this account have an email/password identity (so a password exists to change or
-// to re-authenticate with)? A Google-only account has a single `google` identity and no
-// password, which is why Settings hides the password/email-change cards and the delete
-// flow skips the signInWithPassword re-auth for it. Supabase lists every linked identity
-// on `user.identities`; an email+password account carries one with provider 'email'.
-const hasPasswordIdentity = (user: any): boolean =>
-  Array.isArray(user?.identities) && user.identities.some((i: any) => i?.provider === 'email');
+// Does this account have an email/password identity — a password that exists to change or
+// to re-authenticate with? A Google-only account has no password, which is why Settings
+// hides the password/email-change cards and the delete flow skips the signInWithPassword
+// re-auth for it; an email (or auto-linked email+Google) account keeps both.
+//
+// Two SERVER-set sources answer this and we consult both: `user.identities` lists every
+// linked identity (an email+password account carries one with provider 'email'), and
+// `user.app_metadata.providers` lists the same set. Both are written by GoTrue, not the
+// user, so neither is forgeable the way `user_metadata` is; they agree in practice (a live
+// read of prod shows ['email'] and auto-linked ['email','google'] in both), and reading
+// EITHER positively is strictly more robust than depending on one being populated.
+//
+// The failure direction is deliberate and security-relevant, because this gates whether
+// account deletion still demands the current password. If NEITHER source is present we
+// cannot tell — so we fail SAFE: assume a password exists, keep the re-auth and show the
+// controls, rather than skip the only proof-of-knowledge on a session token alone. A real
+// Supabase session always carries app_metadata.providers (verified live), so this branch
+// is belt-and-braces, not a path a Google user falls into.
+const hasPasswordIdentity = (user: any): boolean => {
+  if (!user || typeof user !== 'object') return false;
+  const idents    = Array.isArray(user.identities) ? user.identities : null;
+  const providers = Array.isArray(user.app_metadata?.providers) ? user.app_metadata.providers : null;
+  if (idents?.some((i: any) => i?.provider === 'email')) return true;
+  if (providers?.includes('email')) return true;
+  if (idents || providers) return false;   // we saw the list(s) and 'email' was not in them
+  return true;                             // no signal at all → fail safe to "has password"
+};
 
 // ── Browser tab title ───────────────────────────────────────────────────────
 // There's no router, so without this every screen shares the one <title> baked
@@ -4214,6 +4234,14 @@ const LoginScreen = () => {
   // the ConsentScreen gate (which fires whenever `consentMissing` is true), so this
   // button only starts the flow. On success the browser navigates away to Google and we
   // never return here; we only land back on an error.
+  //
+  // `redirectTo: window.location.origin` is the SAME convention as resetPasswordForEmail
+  // and emailRedirectTo below, and it is load-bearing: `origin` has no path, so the return
+  // lands at the site root. That is correct only because FitPulse is served from an origin
+  // ROOT (a GitHub Pages user/org site — see compliance/DECISIONS-AND-ASSESSMENTS.md § 7).
+  // If it is ever moved under a sub-path, every one of these redirects (and the app's
+  // site-absolute legal links) breaks, and this origin must also be in the Supabase
+  // uri_allow_list or GoTrue silently falls back to site_url.
   const signInWithGoogle = async () => {
     setStatus('working'); setErrMsg('');
     const { error } = await supabase.auth.signInWithOAuth({
@@ -5534,6 +5562,18 @@ const GymTrackerApp = () => {
         // ConsentScreen gate; recordInitialConsent calls reHydrate() once consent is
         // recorded, which re-runs this effect and lets the migration happen then. Email
         // signups already carry consent from their signUp call, so this never delays them.
+        //
+        // Caveat for OAuth specifically — this is belt-and-braces, not a live path. The
+        // re-trigger relies on reHydrate()'s nonce bump re-running this effect AFTER
+        // USER_UPDATED has refreshed `session` with the new metadata (this effect keys on
+        // user.id + hydrateNonce, NOT on the consent-version strings), which is timing-
+        // dependent. But a genuine first OAuth sign-in has nothing to migrate anyway: a
+        // fresh user id never owned the cache, so it is either empty or wiped by the
+        // foreignCache check above, and an auto-linked account already has a settingsRow
+        // (so `!settingsRow` is false). The consent-evidence mirror does NOT share this
+        // fragility — it also keys on the version strings, so USER_UPDATED re-triggers it
+        // directly. If this gate is ever relaxed to a reachable migration path, re-key
+        // this effect on consent too rather than trusting the reHydrate ordering.
         let migrated = false;
         if (workoutRows.length === 0 && bwRows.length === 0 && !settingsRow
             && !consentMissing(session.user?.user_metadata)) {
@@ -6658,7 +6698,13 @@ const GymTrackerApp = () => {
   // date the user keeps full access and sees the banner below instead — TERMS.md § 16.2
   // promises 30 days' notice and § 16.3 promises the current version stays usable until
   // then, and a gate that raised on deploy would break both.
-  if (needsReconsent && reconsentDue()) {
+  // `needsReconsent` is effect state and lags the session by one render; `consentMissing`
+  // above is derived live every render. Right after recordInitialConsent (a first OAuth or
+  // legacy consent) the consent gate drops while `needsReconsent` is still stale-true, so
+  // without the live `needsReconsentFor` recheck this gate paints the re-consent screen for
+  // one frame before the effect corrects it. The leading `needsReconsent &&` is kept so the
+  // dev-bypass / null-session case (where the effect sets it false) still short-circuits.
+  if (needsReconsent && reconsentDue() && needsReconsentFor(session?.user?.user_metadata)) {
     return (
       <ReconsentScreen
         onAccept={acceptCurrentPolicies}

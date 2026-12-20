@@ -17,9 +17,9 @@
   ],
   "decisions": {
     "auth_redirect_urls": {
-      "decided": null,
-      "outcome": null,
-      "evidence": null,
+      "decided": "2026-12-20",
+      "outcome": "RESOLVED 2026-12-20. The deployed origin is https://smalkaisk-hash.github.io — a GitHub Pages user/org site served at the root, so the app's site-absolute legal links (/privacy.html, /terms.html) resolve. Supabase Site URL is set to that origin and the Redirect URLs allow list includes it (operator-confirmed). Proven live, not asserted: a real 'Continue with Google' sign-in completed on that origin on 2026-12-20, which GoTrue permits only when redirectTo matches uri_allow_list (otherwise it silently falls back to site_url), so the production origin is confirmed present in the allow list. http://localhost:5173/** is also kept in the allow list for local development; the 2026-08-05 security review flagged the residual token-to-localhost path this leaves open, and retaining it is an accepted convenience tradeoff on a pre-launch project — revisit (prefer a separate dev project) before real user acquisition. This also resolves google_signin_live in compliance/verified.json.",
+      "evidence": "A real 'Continue with Google' sign-in completed on https://smalkaisk-hash.github.io on 2026-12-20, confirming the production origin is in uri_allow_list; the Google provider reads external.google=true at https://dhxsamkaqszffajcwuzn.supabase.co/auth/v1/settings. The static host (GitHub Pages) is recorded in static_host_github_pages and the Google sign-in verification in google_signin_live, both in compliance/verified.json; the static-host reasoning is DECISIONS-AND-ASSESSMENTS.md s.7.",
       "question": "What origin do the authentication emails send a real user to?",
       "why": [
         "Read from the live project on 2026-08-05: site_url is http://localhost:5173 and",
