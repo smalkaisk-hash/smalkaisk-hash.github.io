@@ -11,7 +11,19 @@ const anon = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined;
 // When the env vars are absent we render a config screen rather than crash at
 // import time (createClient throws on an empty url).
 export const supabaseEnabled = Boolean(url && anon);
-export const supabase: any = supabaseEnabled ? createClient(url as string, anon as string) : null;
+// PKCE flow, NOT auth-js's `implicit` default. Under implicit, an OAuth sign-in and a
+// password-reset link return the access AND refresh tokens in the URL `#fragment` — where
+// they land in browser history and are readable by any script on the landing page. PKCE
+// returns a short-lived `?code=` exchanged for the session via `detectSessionInUrl` (on by
+// default), so no token ever rides in the URL, and it binds that code to a verifier only
+// THIS origin holds — so a redirect that reaches a hostile origin cannot be replayed for a
+// session (the second line of defence behind the Supabase redirect allow-list). The
+// recovery gate keys on the PASSWORD_RECOVERY event, which fires in both flows, so this is
+// transparent to the app. One external dependency: the dashboard email templates must use
+// `{{ .ConfirmationURL }}` (PKCE-aware), never a hand-built token link — see SUPABASE-SETUP.md.
+export const supabase: any = supabaseEnabled
+  ? createClient(url as string, anon as string, { auth: { flowType: 'pkce' } })
+  : null;
 
 // ── Row ⇄ in-memory shape mappers ────────────────────────────────────────────
 // State keeps the app's original camelCase shapes (see "Data shapes" in

@@ -6264,7 +6264,12 @@ const GymTrackerApp = () => {
           const plan = planImport(JSON.parse(String(reader.result)), !!session);
           if (!plan) { resolve(false); return; }
           const { wRows, bwRows } = await runImportPlan(plan, supabase, session!.user.id);
-          setWorkouts(wRows.map(rowToWorkout));
+          // sanitizeWorkoutShape at every server→state boundary, same as the hydrate
+          // branches. These rows are the echo of plan.workouts, already cleaned harder by
+          // cleanImportedWorkout — but keeping the wrap here means the invariant ("no row
+          // reaches state unguarded") holds by construction rather than by the upstream
+          // cleaner staying strict, so a future change to either can't silently re-open it.
+          setWorkouts(wRows.map((r: any) => sanitizeWorkoutShape(rowToWorkout(r))));
           setBodyWeightLog(bwRows.map(rowToBW));
           setWeeklyGoal(plan.goal);
           setPrefs(plan.prefs);
