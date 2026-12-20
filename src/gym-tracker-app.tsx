@@ -5741,8 +5741,20 @@ const GymTrackerApp = () => {
         if (!missing.length || cancelled) return;
         const { error: insertError } = await supabase.from('consents').insert(missing);
         if (insertError) {
-          console.error('Consent evidence write failed', insertError);
-          reportError(insertError, { at: 'consentEvidence' });
+          // 23505 = unique_violation: a concurrent client (another tab, or this tab's other
+          // mirror trigger) already filed the same grant between our read and our insert.
+          // That is the DESIRED outcome, not a failure — the mirror's own dedup is code-only
+          // and not atomic across clients, which is why migration 0012 adds the unique
+          // (user_id, kind, granted_at) index. Treating the violation as benign here is the
+          // ON CONFLICT DO NOTHING half of that fix, so 0012 can be applied with no coupled
+          // app deploy; with no index live yet this branch simply never fires. Anything else
+          // is a real write failure and is still reported.
+          const dupe = (insertError as any).code === '23505'
+            || /duplicate key|unique constraint|23505/i.test(insertError.message ?? '');
+          if (!dupe) {
+            console.error('Consent evidence write failed', insertError);
+            reportError(insertError, { at: 'consentEvidence' });
+          }
         }
       } catch (e) {
         console.error('Consent evidence check failed', e);
