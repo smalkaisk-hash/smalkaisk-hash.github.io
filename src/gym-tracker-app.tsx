@@ -5332,8 +5332,16 @@ const GymTrackerApp = () => {
   const dirtyOwner = useRef<string | null>(null);
   const settingsUnsynced = () =>
     (dirtyPrefs.current.size > 0 || goalDirty.current) && dirtyOwner.current === (session?.user?.id ?? null);
-  const touchPrefs = (keys: string[]) => { dirtyOwner.current = session?.user?.id ?? null; for (const k of keys) dirtyPrefs.current.add(k); settingsRev.current++; };
-  const touchGoal  = () => { dirtyOwner.current = session?.user?.id ?? null; goalDirty.current = true; settingsRev.current++; };
+  // Claim the dirty marks for the signed-in user. If they currently belong to a DIFFERENT
+  // account (a stale mark the cache-owner wipe didn't clear), drop them BEFORE adding this
+  // user's — otherwise the next patch would carry the previous user's keys (with this
+  // user's values) up under this user's id. Rebinding alone (what this replaced) left them.
+  const claimDirty = () => {
+    const uid = session?.user?.id ?? null;
+    if (dirtyOwner.current !== uid) { dirtyPrefs.current.clear(); goalDirty.current = false; dirtyOwner.current = uid; }
+  };
+  const touchPrefs = (keys: string[]) => { claimDirty(); for (const k of keys) dirtyPrefs.current.add(k); settingsRev.current++; };
+  const touchGoal  = () => { claimDirty(); goalDirty.current = true; settingsRev.current++; };
 
   const updatePrefs  = (patch: Partial<Prefs>) => { touchPrefs(Object.keys(patch)); setPrefs(p => ({ ...p, ...patch })); };
   const toggleHidden = (key: string) => {
@@ -5574,6 +5582,14 @@ const GymTrackerApp = () => {
   // Runs whenever a session appears. Server is the source of truth; the
   // localStorage load above already painted the cache, so this replaces it. Only
   // after this sets `hydrated` does the settings write-back effect start upserting.
+  //
+  // `lastHydratedUid` records, in memory, the last uid this running app hydrated for. It
+  // detects an account SWITCH with no page reload (sign-in does not reload) INDEPENDENTLY
+  // of localStorage, so the cross-account wipe below still fires when CACHE_OWNER_KEY was
+  // unreadable or its write had failed — without it, A's prefs VALUES could remain in
+  // state for B when B has no server settings row to overwrite them. null until the first
+  // hydrate, so a user's own first load is never treated as a switch.
+  const lastHydratedUid = useRef<string | null>(null);
   useEffect(() => {
     if (!session) return;
     let cancelled = false;
@@ -5590,13 +5606,19 @@ const GymTrackerApp = () => {
     const uid = session.user.id;
     let cacheOwner: string | null = null;
     try { cacheOwner = localStorage.getItem(CACHE_OWNER_KEY); } catch { /* ignore */ }
-    const foreignCache = cacheOwner != null && cacheOwner !== uid;
+    // A different account on this device, detected two independent ways so the wipe does
+    // not depend on localStorage alone: the persisted CACHE_OWNER_KEY, AND the in-memory
+    // record of the last uid this app hydrated (which catches a no-reload switch even when
+    // the owner key was unreadable or unwritten).
+    const foreignCache = (cacheOwner != null && cacheOwner !== uid)
+      || (lastHydratedUid.current != null && lastHydratedUid.current !== uid);
     if (foreignCache) {
       clearLocalCache();
       resetLocalState();
       workoutsRef.current = [];
       bwRef.current = [];
     }
+    lastHydratedUid.current = uid;
     // Claim the cache for this user. Written before the fetch so an interrupted
     // hydrate still leaves the ownership recorded for whatever was cached.
     try { localStorage.setItem(CACHE_OWNER_KEY, uid); } catch { /* ignore */ }
