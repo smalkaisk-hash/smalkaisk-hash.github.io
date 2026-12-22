@@ -5270,21 +5270,78 @@ const GymTrackerApp = () => {
     return () => window.removeEventListener('storage', onStorage);
   }, []);
 
+  // Cross-tab wipe propagation. "Delete all my data" (and a backup import) change this
+  // account's server data wholesale but keep the SESSION — so unlike a sign-out, supabase-js
+  // fires no auth event in other tabs, and a second tab would sail on with stale state: its
+  // own pending debounced settings write (or an in-flight workout insert) can re-create a row
+  // the wipe just deleted, so the deletion/replace silently fails to stick across tabs. A
+  // reload is the clean close — it aborts this tab's in-flight requests and re-hydrates from
+  // the now-authoritative server (an emptied account → onboarding). BroadcastChannel only: no
+  // new localStorage key (PRIVACY §5 publishes that table), and where it is unavailable (old
+  // Safari) this simply does not fire, i.e. today's behaviour. The acting tab never receives
+  // its own message, so it is not reloaded — it already reset its own state in place.
+  const dataSyncChannel = useRef<BroadcastChannel | null>(null);
+  useEffect(() => {
+    const uid = session?.user?.id;
+    if (!uid || typeof BroadcastChannel === 'undefined') return;
+    const ch = new BroadcastChannel('fitpulse-sync');
+    ch.onmessage = (e: MessageEvent) => {
+      if (e.data?.type === 'account-data-replaced' && e.data.uid === uid) window.location.reload();
+    };
+    dataSyncChannel.current = ch;
+    return () => { ch.close(); dataSyncChannel.current = null; };
+  }, [session?.user?.id]);
+
   const { theme, mode, setMode, toggle } = useTheme();
 
   const units = prefs.units;
-  const updatePrefs  = (patch: Partial<Prefs>) => setPrefs(p => ({ ...p, ...patch }));
-  const toggleHidden = (key: string) =>
+
+  // ── Settings sync state (field-level) ────────────────────────────────────────
+  // weeklyGoal + prefs are the ONE piece of state with no per-row `_sync` mark, and two
+  // bugs rode on that. (1) A hydrate (mount, account switch, an `online`/Retry reHydrate)
+  // applied the server row straight over a local edit the 600ms-debounced write hadn't
+  // flushed yet — reverting it in front of the user, and losing it. (2) Two DEVICES editing
+  // different prefs fields clobbered each other, because the write was a whole-blob upsert:
+  // last-writer-wins on the entire blob.
+  //
+  // Fix: track WHICH fields changed and merge them server-side. `dirtyPrefs` holds the
+  // prefs keys edited-but-not-yet-confirmed and `goalDirty` the same for weekly_goal —
+  // together they are this single row's `_sync` mark (hydrate prefers local while either is
+  // set, exactly as mergeUnsynced prefers an unsynced row). The debounced write sends ONLY
+  // those keys to `merge_settings` (migration 0013), a SECURITY DEFINER RPC doing
+  // `prefs = prefs || patch`, so a concurrent device's untouched fields survive (same-field
+  // edits still last-write-wins — unavoidable without CRDTs). `settingsRev` is an edit
+  // generation that gates the post-write clear: the marks are cleared only if no newer edit
+  // arrived during the round-trip (else the reschedule resends them). Refs, not state: they
+  // gate an effect and must read the value as of now, not as captured by the render.
+  const dirtyPrefs  = useRef<Set<string>>(new Set());
+  const goalDirty   = useRef(false);
+  const settingsRev = useRef(0);
+  // Latches true the first time merge_settings is found missing (migration 0013 not applied
+  // yet), after which writes go straight to the legacy whole-blob upsert — the exact pre-0013
+  // behaviour, so nothing regresses while it's unapplied and it self-heals once applied.
+  // Mirrors bwHasWorkoutId's feature-detect, inverted.
+  const settingsRpcMissing = useRef(false);
+  const settingsUnsynced = () => dirtyPrefs.current.size > 0 || goalDirty.current;
+  const touchPrefs = (keys: string[]) => { for (const k of keys) dirtyPrefs.current.add(k); settingsRev.current++; };
+  const touchGoal  = () => { goalDirty.current = true; settingsRev.current++; };
+
+  const updatePrefs  = (patch: Partial<Prefs>) => { touchPrefs(Object.keys(patch)); setPrefs(p => ({ ...p, ...patch })); };
+  const toggleHidden = (key: string) => {
+    touchPrefs(['hidden']);
     setPrefs(p => ({ ...p, hidden: p.hidden.includes(key) ? p.hidden.filter(k => k !== key) : [...p.hidden, key] }));
+  };
 
   // Rename a day tile. Blank (or all-whitespace) clears the override so the day
   // falls back to its catalogue name — that's also what the reset button sends.
-  const renameDay = (type: string, name: string) =>
+  const renameDay = (type: string, name: string) => {
+    touchPrefs(['dayNames']);
     setPrefs(p => {
       const dayNames = { ...p.dayNames };
       if (name.trim()) dayNames[type] = name; else delete dayNames[type];
       return { ...p, dayNames };
     });
+  };
 
   // Colour choices → CSS tokens. One effect applies every override (accent, base
   // neutrals, semantics) for the active theme; overriding the tokens cascades to
@@ -5641,7 +5698,11 @@ const GymTrackerApp = () => {
           setWorkouts(prev => mergeUnsynced(workoutRows, (r: any) => sanitizeWorkoutShape(rowToWorkout(r)), prev, knownWorkoutIds));
           setBodyWeightLog(prev => mergeUnsynced(bwRows, rowToBW, prev, knownBWIds));
         }
-        if (settingsRow) {
+        // Prefer a local settings edit the debounced write hasn't flushed yet, the way
+        // mergeUnsynced prefers an unsynced row — settings has no per-row `_sync`, so
+        // without this a hydrate reverted the edit (see dirtyPrefs/goalDirty). When clean
+        // the server is the source of truth and is applied as before.
+        if (settingsRow && !settingsUnsynced()) {
           if (Number.isFinite(settingsRow.weekly_goal)) setWeeklyGoal(clampGoal(settingsRow.weekly_goal));
           // Same sanitiser as the cache and import paths. The server blob is NOT
           // trustworthy just because it came from Postgres — whatever a hostile or
@@ -5829,8 +5890,36 @@ const GymTrackerApp = () => {
     writeCache(PREFS_KEY, JSON.stringify(prefs));
   }, [prefs, signedIn]);
 
+  // One settings write. Field-level merge via `merge_settings` (migration 0013) when the
+  // RPC is present — sending ONLY the changed keys, so a concurrent device's untouched
+  // fields survive — else the legacy whole-blob upsert, which is the exact pre-0013
+  // behaviour (full prefs + full goal, last-writer-wins on the blob). `fullGoal` is always
+  // the current goal, used by the legacy path and by the RPC's INSERT branch; the merge
+  // only WRITES the goal when it's dirty, so a device that changed only a pref doesn't
+  // clobber another device's goal. Returns an error or null.
+  const writeSettings = async (
+    patch: Record<string, any>, fullPrefs: any, fullGoal: number, goalIsDirty: boolean,
+  ): Promise<any> => {
+    if (!settingsRpcMissing.current) {
+      const { error } = await supabase.rpc('merge_settings', {
+        p_patch: patch, p_full: fullPrefs, p_weekly_goal: goalIsDirty ? fullGoal : null,
+      });
+      if (!error) return null;
+      // Function absent = migration 0013 not applied yet. Latch and fall through to the
+      // legacy upsert; any other error is a real failure and is returned to the caller.
+      const code = (error as any).code;
+      const missing = code === 'PGRST202' || code === '42883'
+        || /merge_settings|could not find the function|function .*does not exist|schema cache/i.test(error.message ?? '');
+      if (!missing) return error;
+      settingsRpcMissing.current = true;
+    }
+    const { error } = await supabase.from('settings')
+      .upsert({ user_id: session.user.id, weekly_goal: fullGoal, prefs: fullPrefs, updated_at: new Date().toISOString() });
+    return error ?? null;
+  };
+
   // Sync weekly goal + prefs to Supabase (one row per user). Debounced so a slider
-  // drag or colour-picker sweep is one upsert, not dozens. Gated on `hydrated` so
+  // drag or colour-picker sweep is one write, not dozens. Gated on `hydrated` so
   // it can't fire with default values before the initial load lands. Also gated on
   // `!needsOnboarding`: while a brand-new account is still on the onboarding gate we
   // must NOT write a settings row — its absence is exactly what `isFirstLogin` reads,
@@ -5846,15 +5935,30 @@ const GymTrackerApp = () => {
     // written before it consents. `needsOnboarding` is already true there too, so this
     // is belt-and-braces, but it makes the invariant explicit.
     if (consentMissing(session.user?.user_metadata)) return;
+    // Nothing changed locally since the last confirmed write → no write at all. This also
+    // means a hydrate/import/reset that calls setPrefs (without touchPrefs) no longer
+    // echoes the server blob straight back up.
+    if (!settingsUnsynced()) return;
     const t = setTimeout(() => {
-      supabase.from('settings')
-        .upsert({ user_id: session.user.id, weekly_goal: weeklyGoal, prefs, updated_at: new Date().toISOString() })
-        .then(({ error }: any) => { if (error) { console.error('Settings save failed', error); reportError(error, { at: 'settingsUpsert' }); } });
+      // Snapshot WHAT this write covers and the generation it reflects. We clear those
+      // marks only if no edit arrives during the round-trip (settingsRev unchanged);
+      // otherwise the newer edit rescheduled this effect and its own write carries them.
+      // On failure the marks are left set, so the edit keeps winning over the stale server
+      // row until a later write succeeds — the same contract as a `_sync: 'error'` row.
+      const rev      = settingsRev.current;
+      const sentKeys = [...dirtyPrefs.current];
+      const sentGoal = goalDirty.current;
+      const patch: Record<string, any> = {};
+      for (const k of sentKeys) patch[k] = (prefs as any)[k];
+      writeSettings(patch, prefs, weeklyGoal, sentGoal).then((error: any) => {
+        if (error) { console.error('Settings save failed', error); reportError(error, { at: 'settingsUpsert' }); return; }
+        if (settingsRev.current === rev) { dirtyPrefs.current.clear(); goalDirty.current = false; }
+      });
     }, 600);
     return () => clearTimeout(t);
     // Keyed on the user id, not the session object: supabase-js hands us a new session
     // object on every tab focus and token refresh, and depending on it scheduled a
-    // redundant settings upsert each time the app returned to the foreground.
+    // redundant settings write each time the app returned to the foreground.
   }, [weeklyGoal, prefs, hydrated, hydrateFailed, session?.user?.id, needsOnboarding]);
 
   // ── Workout actions ──────────────────────────────────────────────────────────
@@ -6255,9 +6359,18 @@ const GymTrackerApp = () => {
     }
   };
 
+  // One restore at a time. `runImportPlan` replaces the account by inserting the new
+  // rows BEFORE deleting the old ones, so two overlapping imports would interleave each
+  // other's insert and delete steps against the same tables — the second's deletes could
+  // remove the first's just-inserted rows, or the two rollbacks could race. There is no
+  // busy UI and the OS file picker is modal, so this is a narrow window, but the guard is
+  // a ref flag like insertFallbackInFlight rather than a promise anyone awaits.
+  const importBusyRef = useRef(false);
   // Returns a promise so Settings can report success/failure to the user.
   const importData = (file: File): Promise<boolean> =>
     new Promise(resolve => {
+      if (importBusyRef.current) { resolve(false); return; }   // a restore is already in flight
+      importBusyRef.current = true;
       const reader = new FileReader();
       reader.onload = async () => {
         try {
@@ -6273,10 +6386,18 @@ const GymTrackerApp = () => {
           setBodyWeightLog(bwRows.map(rowToBW));
           setWeeklyGoal(plan.goal);
           setPrefs(plan.prefs);
+          // runImportPlan already wrote the whole settings row server-side, and local now
+          // equals it — so clear the field-level sync marks, or the debounced effect would
+          // fire a redundant trailing merge write for the imported keys.
+          dirtyPrefs.current.clear(); goalDirty.current = false;
+          // Other tabs hold the pre-import data; tell them to reload so they don't write it
+          // back over the restore. Same cross-tab signal as clearAllData (see dataSyncChannel).
+          try { dataSyncChannel.current?.postMessage({ type: 'account-data-replaced', uid: session!.user.id }); } catch { /* ignore */ }
           resolve(true);
         } catch (e) { console.error('Import failed', e); resolve(false); }
+        finally { importBusyRef.current = false; }
       };
-      reader.onerror = () => resolve(false);
+      reader.onerror = () => { importBusyRef.current = false; resolve(false); };
       reader.readAsText(file);
     });
 
@@ -6297,6 +6418,14 @@ const GymTrackerApp = () => {
     setBodyWeight('');
     setQuickBWInput('');
     setCurrentScreen('home');
+    // Drop the field-level settings sync marks. Leaving them set would make the NEXT
+    // account's hydrate prefer this (reset) local state over its own server row, and
+    // could write the previous user's dirty keys up under the new user's id. Reset to
+    // DEFAULT_PREFS is not a user edit, so it must not count as dirty. (`settingsRpcMissing`
+    // is a per-schema capability latch, not per-user, so it deliberately persists.)
+    dirtyPrefs.current.clear();
+    goalDirty.current = false;
+    settingsRev.current = 0;
   };
 
   // Erase this account's data — server rows AND the device cache — while keeping the
@@ -6336,6 +6465,9 @@ const GymTrackerApp = () => {
       // The settings row is gone, so re-raise onboarding for this same signed-in user
       // rather than leaving them on a nameless dashboard until they sign out.
       setNeedsOnboarding(true);
+      // Tell other tabs of this account to reload: their stale state (or a pending write)
+      // would otherwise re-create a row we just deleted. See dataSyncChannel.
+      try { dataSyncChannel.current?.postMessage({ type: 'account-data-replaced', uid }); } catch { /* ignore */ }
     }
     resetLocalState();
     clearLocalCache();
@@ -7062,13 +7194,13 @@ const GymTrackerApp = () => {
                 <dt className="text-sm text-muted">Weekly goal</dt>
                 <dd className="flex items-center gap-2">
                   <button
-                    onClick={() => setWeeklyGoal(g => Math.max(GOAL_MIN, g - 1))}
+                    onClick={() => { touchGoal(); setWeeklyGoal(g => Math.max(GOAL_MIN, g - 1)); }}
                     aria-label="Decrease weekly goal"
                     className="w-7 h-7 rounded-ctl bg-raised border border-line hover:border-accent grid place-items-center text-muted hover:text-ink transition-colors leading-none"
                   >−</button>
                   <span className="text-sm font-semibold text-ink w-16 text-center tabular-nums">{weeklyGoal} / week</span>
                   <button
-                    onClick={() => setWeeklyGoal(g => Math.min(GOAL_MAX, g + 1))}
+                    onClick={() => { touchGoal(); setWeeklyGoal(g => Math.min(GOAL_MAX, g + 1)); }}
                     aria-label="Increase weekly goal"
                     className="w-7 h-7 rounded-ctl bg-raised border border-line hover:border-accent grid place-items-center text-muted hover:text-ink transition-colors leading-none"
                   >+</button>

@@ -186,6 +186,46 @@ begin
   end if;
 end $$;
 
+-- ── Field-level settings merge (migration 0013) ──────────────────────────────
+-- The settings row holds the whole prefs blob. A whole-blob upsert from two devices is
+-- last-writer-wins on the ENTIRE blob: two phones editing different prefs keys within the
+-- app's 600ms debounce each send their full blob and the second silently drops the other's
+-- change. This RPC merges a PATCH into the stored blob server-side (prefs = prefs || patch),
+-- so the client can send only the keys it changed and a concurrent device's untouched keys
+-- survive. Same-field edits still last-write-wins (unavoidable without CRDTs). The INSERT
+-- branch seeds a brand-new row from p_full (the full blob) so a freshly-created row is
+-- complete; thereafter only patches merge. weekly_goal is written only when the caller marks
+-- it dirty (p_weekly_goal non-null) — else coalesce preserves the stored value.
+-- SECURITY DEFINER + search_path='' + hard-coded auth.uid(), the shape delete_account() and
+-- the other functions keep: it only ever touches the caller's own row. The app
+-- feature-detects it (falls back to the legacy upsert when absent), so it is additive.
+create or replace function public.merge_settings(
+  p_patch       jsonb,
+  p_full        jsonb,
+  p_weekly_goal integer
+)
+returns public.settings
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  result public.settings;
+begin
+  insert into public.settings as s (user_id, prefs, weekly_goal, updated_at)
+  values (auth.uid(), coalesce(p_full, '{}'::jsonb), p_weekly_goal, now())
+  on conflict (user_id) do update
+    set prefs       = coalesce(s.prefs, '{}'::jsonb) || coalesce(p_patch, '{}'::jsonb),
+        weekly_goal = coalesce(p_weekly_goal, s.weekly_goal),
+        updated_at  = now()
+  returning s.* into result;
+  return result;
+end;
+$$;
+
+revoke all     on function public.merge_settings(jsonb, jsonb, integer) from anon, public;
+grant  execute on function public.merge_settings(jsonb, jsonb, integer) to authenticated;
+
 -- ── consents (append-only evidence of consent) ───────────────────────────────
 -- GDPR Art. 7(1) puts the burden of DEMONSTRATING consent on the controller. The
 -- copy in auth.users.raw_user_meta_data is written first (it survives an abandoned

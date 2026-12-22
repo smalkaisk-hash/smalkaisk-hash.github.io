@@ -118,14 +118,69 @@ try {
   const { data: cAfterDel } = await A.from('consents').select('id').eq('id', consentId);
   assert('consents DELETE is denied (append-only) — row still present', cAfterDel?.length === 1);
 
-  // ── delete_account() erases exactly the caller and cascades the weigh-in ─────
+  // ── consents uniqueness (migration 0012): one evidence row per logical grant ──
+  // A second row for the SAME (user_id, kind, granted_at) is a unique violation (23505),
+  // which the app's mirror treats as a benign collapse-to-one. A genuine re-consent event
+  // carries a NEW granted_at, so it is NOT blocked — only an accidental duplicate of the
+  // same instant is. (Requires 0012; a success here instead of 23505 means it is unapplied
+  // on this target — apply supabase/migrations/0012_unique_consent_evidence.sql.)
+  const { error: dupErr } = await A.from('consents')
+    .insert({ kind: 'terms', version: '2.0', granted_at: date, document: '/terms.html' }).select();
+  assert('a duplicate consent grant is rejected by the unique index (0012)', dupErr?.code === '23505');
+  const { data: termsRows } = await A.from('consents').select('id').eq('kind', 'terms');
+  assert('…and exactly one evidence row survives for that grant', (termsRows ?? []).length === 1);
+  // A re-consent at a DIFFERENT instant is a new, legitimate grant and must be accepted.
+  const laterDate = `2026-02-01T00:00:00.000Z`;
+  const { error: reErr } = await A.from('consents')
+    .insert({ kind: 'terms', version: '2.0', granted_at: laterDate, document: '/terms.html' }).select();
+  assert('a genuine re-consent (new granted_at) is still accepted', !reErr);
+
+  // ── settings field-level merge (migration 0013): two devices, different fields ──
+  // The settings row holds the whole prefs blob; a whole-blob upsert from two devices
+  // last-writer-wins and silently drops the other's change. merge_settings does
+  // `prefs = prefs || patch`, so concurrent edits to DIFFERENT keys both survive (same-key
+  // stays last-write-wins). Two sessions for the SAME user stand in for two devices.
+  // (Requires 0013; a PGRST202 "could not find function" here means it is unapplied on this
+  // target — apply supabase/migrations/0013_merge_settings.sql.)
+  const A2 = await signInAs(emailA);
+  const full = { accent: 'blue', units: 'kg', hidden: [] };
+  const { error: s0 } = await A.rpc('merge_settings', { p_patch: full, p_full: full, p_weekly_goal: 3 });
+  assert('A can seed its settings via merge_settings', !s0);
+  // Device 1 changes accent; device 2 changes units. Neither sends the other's field.
+  const { error: s1 } = await A.rpc('merge_settings',  { p_patch: { accent: 'red' }, p_full: { ...full, accent: 'red' }, p_weekly_goal: null });
+  const { error: s2 } = await A2.rpc('merge_settings', { p_patch: { units: 'lb' },   p_full: { ...full, units: 'lb' },   p_weekly_goal: null });
+  assert('both concurrent merge writes succeed', !s1 && !s2);
+  const { data: merged } = await A.from('settings').select('prefs, weekly_goal').eq('user_id', userA.id).single();
+  assert("device 1's accent change survived the concurrent write", merged?.prefs?.accent === 'red');
+  assert("device 2's units change survived the concurrent write", merged?.prefs?.units === 'lb');
+  assert('an untouched field is preserved by the merge', Array.isArray(merged?.prefs?.hidden) && merged.prefs.hidden.length === 0);
+  assert('weekly_goal is preserved when a write passes null for it', merged?.weekly_goal === 3);
+  // A dirty goal (non-null) is written; the prefs blob is left untouched by an empty patch.
+  await A.rpc('merge_settings', { p_patch: {}, p_full: merged?.prefs ?? {}, p_weekly_goal: 5 });
+  const { data: goalRow } = await A.from('settings').select('weekly_goal').eq('user_id', userA.id).single();
+  assert('a non-null weekly_goal updates it', goalRow?.weekly_goal === 5);
+
+  // Seed a dormancy-warning row (only service_role may write one) so the cascade below
+  // has something to erase — TERMS § 12.7 lists exactly five survivors of a deletion and
+  // closes "and nothing else", so this row must NOT outlive the account (0006 cascades).
+  const { error: dnErr } = await admin.from('dormancy_notices')
+    .insert({ user_id: userA.id, channel: 'email', deletion_due: laterDate, note: 'rls-test' });
+  assert('service_role can record a dormancy notice', !dnErr);
+
+  // ── delete_account() erases exactly the caller and cascades every owned table ─
   const { error: delErr } = await A.rpc('delete_account');
   assert('A can call delete_account()', !delErr);
-  // A fresh service-role read confirms A's rows are gone and the weigh-in cascaded.
+  // A fresh service-role read confirms A's rows are gone and every FK cascaded.
   const { data: leftW } = await admin.from('workouts').select('id').eq('user_id', userA.id);
   const { data: leftBW } = await admin.from('body_weight_log').select('id').eq('user_id', userA.id);
+  const { data: leftC } = await admin.from('consents').select('id').eq('user_id', userA.id);
+  const { data: leftDN } = await admin.from('dormancy_notices').select('id').eq('user_id', userA.id);
+  const { data: leftS } = await admin.from('settings').select('user_id').eq('user_id', userA.id);
   assert('delete_account removed A\'s workouts', (leftW ?? []).length === 0);
   assert('delete_account cascaded A\'s weigh-in', (leftBW ?? []).length === 0);
+  assert('delete_account cascaded A\'s consent evidence (0004/0012)', (leftC ?? []).length === 0);
+  assert('delete_account cascaded A\'s dormancy notice (0006, "and nothing else")', (leftDN ?? []).length === 0);
+  assert('delete_account cascaded A\'s settings row', (leftS ?? []).length === 0);
   userA = null;   // already deleted by the RPC — don't try again in finally
 } finally {
   // Best-effort cleanup — a failed assertion must still not leave test users behind.

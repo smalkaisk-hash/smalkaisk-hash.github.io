@@ -26,6 +26,7 @@ by hand. Run each un-applied file's SQL in the **Supabase SQL editor** (or via
 | `0010_pin_search_path_on_max_sets_helper.sql` | ✅ **applied — verified live 2026-12-18**: `create or replace`d `public.fitpulse_max_sets_per_exercise` with `set search_path = ''` (pg_catalog-qualified body) — `pg_proc.proconfig = {search_path=""}` confirmed, and the security advisor's `function_search_path_mutable` WARN is gone. Matches the convention `delete_account`/`purge_auth_audit_log`/`consents_stamp` already keep. Not exploitable (the body calls only `pg_catalog` built-ins, which cannot be shadowed), but a lone exception is what a later edit copies. Same signature → the `workouts_sets_per_exercise` CHECK is undisturbed |
 | `0011_rls_initplan_select_auth_uid.sql` | ✅ **applied — verified live 2026-12-18**: `alter policy` wrapped `auth.uid()` in a scalar sub-select in all six RLS policies — `pg_policies` confirms every `qual`/`with_check` now reads `( SELECT auth.uid() ...)`, and the performance advisor's `auth_rls_initplan` WARN is gone. Reconciled two things: (a) **drift** — prod's `workouts`/`body_weight_log`/`settings` policies were already in the sub-select form *outside* tracked history, so `schema.sql` had drifted (those three ALTERs were a no-op on prod, now recorded); (b) the **WARN** — `consents` (0004) and `dormancy_notices` (0006) were the real change. No policy added, so `consents` stays append-only (INSERT+SELECT only) and `dormancy_notices` read-only (SELECT only) — confirmed unchanged |
 | `0012_unique_consent_evidence.sql` | ⏳ **NOT applied** (written 2026-12-20). Adds a unique index `consents_one_row_per_grant (user_id, kind, granted_at)` so a concurrent/retried evidence-mirror insert cannot file a duplicate COPY of the same grant — the mirror's dedup is code-only and not atomic across tabs/triggers, and prod already holds **2 duplicate groups**. **Precondition:** Step 1 of the file dedups those existing copies (keeping the earliest `recorded_at`); run the whole file as owner in the SQL editor. The app side is **already in place and decoupled** — the `consents` mirror now treats a `23505` unique_violation as a benign no-op (a no-op until this index exists), so this migration applies **standalone**, no coupled deploy. Compatible with the audit trail: a genuine re-consent has a new `granted_at` and still files a new row |
+| `0013_merge_settings.sql` | ✅ **applied — verified live 2026-12-22**: `public.merge_settings(p_patch jsonb, p_full jsonb, p_weekly_goal integer)` exists, `prosecdef = true`, `proconfig = {search_path=""}`, EXECUTE granted to `authenticated` (not `anon`). A `SECURITY DEFINER` RPC that merges a prefs PATCH into the stored blob server-side (`prefs = prefs \|\| patch`) so two devices editing DIFFERENT prefs fields no longer clobber each other (the whole-blob upsert was last-writer-wins on the entire blob). Hard-coded `auth.uid()` — the shape `delete_account`/`consents_stamp` keep. The app side was **already in place and decoupled**: `src/gym-tracker-app.tsx` feature-detects the RPC and fell back to the legacy whole-blob upsert (exact pre-0013 behaviour) while absent, so this applied **standalone**, no coupled deploy; the next settings write flips the app onto the merge. Same-field edits remain last-write-wins (acceptable). Covered by a `tests/integration/rls.test.mjs` case (two sessions, different fields, both survive) |
 
 ### To apply 0001
 
@@ -299,6 +300,39 @@ are the real change. Verify afterwards (every expression should read `( SELECT a
 select tablename, policyname, qual, with_check from pg_policies
 where schemaname = 'public' order by tablename, policyname;
 ```
+
+### To apply 0013
+
+Paste the file into the SQL editor and run it. It is a single `create or replace function`
+plus the `revoke`/`grant`, additive and re-runnable, and needs **no app deploy** — the app
+feature-detects the RPC and falls back to the legacy whole-blob upsert while it's absent, so
+applying this simply flips the next settings write onto the server-side merge. Verify the
+function exists, is `SECURITY DEFINER`, has a pinned `search_path`, and is callable by a
+signed-in user but not `anon`:
+
+```sql
+select p.prosecdef, p.proconfig,
+       has_function_privilege('authenticated', p.oid, 'execute') as user_can_call,
+       has_function_privilege('anon',          p.oid, 'execute') as anon_can_call
+from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+where n.nspname = 'public' and p.proname = 'merge_settings';
+-- expected: prosecdef = true, proconfig = {search_path=""}, user_can_call = t, anon_can_call = f
+```
+
+Then confirm the merge semantics against your own row (run as a signed-in user). The second
+call changes only `accent`; `units` set by the first must survive, proving a concurrent
+device's untouched field is not clobbered:
+
+```sql
+select public.merge_settings('{"units":"lb"}'::jsonb,  '{"units":"lb"}'::jsonb,  3);
+select public.merge_settings('{"accent":"red"}'::jsonb,'{"accent":"red"}'::jsonb, null);
+select prefs, weekly_goal from public.settings where user_id = auth.uid();
+-- expected: prefs = {"units":"lb","accent":"red"}, weekly_goal = 3 (null preserved it)
+```
+
+The cross-device concurrency is also exercised by `npm run test:rls` (two sessions for one
+user write different fields; both survive). To wind it back:
+`drop function public.merge_settings(jsonb, jsonb, integer);`
 
 ## Per-user deletion: what is guaranteed
 
