@@ -575,6 +575,16 @@ const main = () => {
   // §20.6 construes ambiguity in the user's favour. Run this before going live.
   const release = process.argv.includes('--release');
 
+  // `--check` compares the rendered HTML (always written with LF) against the file on
+  // disk. That file's line endings are whatever the checkout produced: on Windows with
+  // git `core.autocrlf=true` and no `eol` attribute pinning public/*.html, it is CRLF,
+  // so a raw `current !== html` reported every page stale on a fresh Windows clone that
+  // had never run `npm run legal` — a false "the published pages are wrong" that CI
+  // (Linux, LF) never saw. EOL is not what this guard protects, so normalise it away on
+  // both sides; a genuine content drift still fails. (.gitattributes also pins eol=lf.)
+  const eolNorm = (s) => (s == null ? s : s.replace(/\r\n/g, '\n'));
+  const isStale = (current, html) => eolNorm(current) !== html;
+
   // Coverage guard: nothing in legal/ may be unaccounted for.
   const present = fs.readdirSync(SRC).filter((f) => f.endsWith('.md')).sort();
   const known = new Set([...PUBLISH.map((d) => d.file), ...INTERNAL]);
@@ -611,7 +621,7 @@ const main = () => {
     const target = path.join(OUT, `${doc.slug}.html`);
     if (check) {
       const current = fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : null;
-      if (current !== html) stale.push(`${doc.slug}.html`);
+      if (isStale(current, html)) stale.push(`${doc.slug}.html`);
     } else {
       fs.writeFileSync(target, html, 'utf8');
       console.log(`  public/${doc.slug}.html  ←  legal/${doc.file}${draft ? '  (draft)' : ''}`);
@@ -627,7 +637,7 @@ const main = () => {
     const target = path.join(OUT, `${p.slug}.html`);
     if (check) {
       const current = fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : null;
-      if (current !== html) stale.push(`${p.slug}.html`);
+      if (isStale(current, html)) stale.push(`${p.slug}.html`);
     } else {
       fs.writeFileSync(target, html, 'utf8');
       console.log(`  public/${p.slug}.html  ←  scripts/build-legal.mjs (static)`);
@@ -693,7 +703,7 @@ const main = () => {
       const target = path.join(OUT, tr.dir, `${slug}.html`);
       if (check) {
         const current = fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : null;
-        if (current !== html) stale.push(`${tr.dir}/${slug}.html`);
+        if (isStale(current, html)) stale.push(`${tr.dir}/${slug}.html`);
       } else {
         fs.writeFileSync(target, html, 'utf8');
         console.log(`  public/${tr.dir}/${slug}.html  ←  legal/${tr.dir}/${en.file}${draft ? '  (draft)' : ''}`);

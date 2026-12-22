@@ -17,6 +17,10 @@ const PORT = 4317;
 
 export default defineConfig({
   testDir: './tests/e2e',
+  // Only the screenshot baselines. The other e2e specs have their own configs and
+  // webServers (flow → playwright.flow.config.ts with dev-bypass; the sign-up gate →
+  // playwright.auth.config.ts without it), so this match keeps them out of the pixel run.
+  testMatch: /auth-screens\.spec\.ts$/,
   // Pixel diffs are brittle across machines; allow a tiny ratio so anti-aliasing
   // noise doesn't fail a run, while a real layout change still trips it.
   expect: { toHaveScreenshot: { maxDiffPixelRatio: 0.01, animations: 'disabled' } },
@@ -40,6 +44,11 @@ export default defineConfig({
       VITE_SUPABASE_URL: 'https://example.supabase.co',
       VITE_SUPABASE_ANON_KEY: 'sb_publishable_e2e_dummy',
       VITE_SENTRY_DSN: '',
+      // Force the dev-auth bypass OFF: these baselines ARE the signed-out auth screens,
+      // and Vite would otherwise pick up a developer's VITE_DEV_AUTH_BYPASS=1 from
+      // .env.local and land in the app instead. Vite keeps an already-set process env var
+      // over .env files, so '' here wins. (Belongs with the dummy-creds hermeticity above.)
+      VITE_DEV_AUTH_BYPASS: '',
     },
   },
 });

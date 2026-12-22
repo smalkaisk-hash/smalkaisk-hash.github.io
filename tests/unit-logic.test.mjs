@@ -34,6 +34,7 @@ const {
   ACCENTS, FALLBACK_HEX,
   consentRowsFor, needsReconsentFor, reconsentDue, consentMissing, hasPasswordIdentity,
   POLICY_VERSION, TERMS_VERSION, POLICIES_EFFECTIVE_FROM, PRIVACY_URL, TERMS_URL,
+  resolveGate, restRemaining,
 } = A;
 
 let pass = 0, fail = 0;
@@ -372,6 +373,62 @@ eq('pick refuses toString', pick({ push: 1 }, 'toString'), undefined);
     consentMissing(afterInitialConsent), false);
   eq('invariant: after recordInitialConsent the account is not reconsent-due',
     needsReconsentFor(afterInitialConsent), false);
+}
+
+// ── resolveGate: the pre-app render-gate ORDER, as behaviour not a source regex ──
+// GymTrackerApp used to decide config -> loading -> recovery -> login -> consent ->
+// onboarding -> reconsent -> app as a bare sequence of `if`s, guarded only by a regex
+// asserting one string preceded another in the source. The ordering is a correctness
+// property (a never-consented OAuth account slipping past the consent gate is unlawful
+// health-data processing), so it now lives in a pure resolveGate the render switches on,
+// and the order is asserted here against the real function for every meaningful state.
+{
+  // The "everything fine" baseline: signed in, hydrated, consented, no pending gate.
+  const ok = {
+    configured: true, authReady: true, recovery: false, signedIn: true, devBypass: false,
+    consentMissing: false, hydrated: true, hasName: true, onboarding: false, reconsent: false,
+  };
+  const g = (patch) => resolveGate({ ...ok, ...patch });
+
+  eq('resolveGate: the clear path reaches the app', g({}), 'app');
+
+  // Precedence, walked from the top: each earlier condition must WIN over every later one
+  // that is also true, so set the later flags too and prove the earlier gate still fires.
+  eq('config beats everything (even with every later gate also pending)',
+    g({ configured: false, authReady: false, recovery: true, signedIn: false, consentMissing: true, onboarding: true, reconsent: true }), 'config');
+  eq('loading (auth unresolved) beats recovery/login/consent/onboarding/reconsent',
+    g({ authReady: false, recovery: true, signedIn: false, consentMissing: true, onboarding: true, reconsent: true }), 'loading');
+  eq('recovery beats login even though a reset link means not-yet-the-app',
+    g({ recovery: true, signedIn: false, consentMissing: true }), 'recovery');
+  eq('signed out goes to login', g({ signedIn: false }), 'login');
+  eq('dev bypass skips login even with no session', g({ signedIn: false, devBypass: true }), 'app');
+
+  // THE load-bearing one: consent is evaluated BEFORE onboarding and reconsent, so an
+  // account missing a baseline grant cannot slip into the app (or be asked to re-consent)
+  // without first giving first-time consent.
+  eq('consent beats onboarding AND reconsent (the health-data ordering invariant)',
+    g({ consentMissing: true, onboarding: true, reconsent: true }), 'consent');
+  eq('consent is skipped when the user is signed out (dev bypass, no session)',
+    g({ signedIn: false, devBypass: true, consentMissing: true }), 'app');
+  eq('a signed-in hydrating account with no cached name shows the loader, not onboarding',
+    g({ hydrated: false, hasName: false, onboarding: true }), 'loading');
+  eq('a signed-in hydrating account WITH a cached name does not get stuck on the loader',
+    g({ hydrated: false, hasName: true }), 'app');
+  eq('onboarding beats reconsent (a brand-new account is never re-consent-due anyway)',
+    g({ onboarding: true, reconsent: true }), 'onboarding');
+  eq('reconsent gates once nothing earlier applies', g({ reconsent: true }), 'reconsent');
+}
+
+// ── restRemaining: deadline-based rest countdown is wall-clock, not decrement ──
+// The rest timer stores a target time and derives the remainder, so a rest that elapsed
+// while the tab was hidden completes on return instead of resuming from a stale number.
+{
+  eq('idle (no deadline) stays null', restRemaining(null, 1_000_000), null);
+  eq('whole seconds left are counted up (ceil)', restRemaining(10_000, 1_500), Math.ceil((10_000 - 1_500) / 1000));
+  eq('a sub-second remainder rounds UP so the display lands on time', restRemaining(2_300, 1_000), 2);
+  eq('exactly at the deadline is 0 (caller treats <= 0 as complete)', restRemaining(5_000, 5_000), 0);
+  eq('a deadline that passed while hidden is <= 0, i.e. complete now', restRemaining(5_000, 9_000) <= 0, true);
+  eq('restRemaining is pure — same inputs, same output', restRemaining(10_000, 3_000), restRemaining(10_000, 3_000));
 }
 
 // ── sanitizePrefs: every untrusted field is pinned to a known-good value ──────

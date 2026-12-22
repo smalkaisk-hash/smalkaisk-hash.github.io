@@ -1503,6 +1503,40 @@ const documentTitleFor = (g: {
   return pick(SCREEN_TITLES, g.screen) ?? BASE_TITLE;
 };
 
+// Which pre-app gate (if any) GymTrackerApp renders, as one pure, ordered decision.
+// The ORDER is a correctness property — consent BEFORE onboarding BEFORE re-consent —
+// not a detail of the JSX, so it lives here where tests/unit-logic.test.mjs can assert
+// every permutation directly, rather than only as a source-text regex over the render.
+// Callers pass already-evaluated predicates (consentMissing(meta), the reconsent triple)
+// so this function stays free of React state and of the module's Supabase imports.
+//
+//   config     backend env vars missing            → ConfigError
+//   loading    auth still resolving, OR signed in   → FullScreenLoader
+//              but hydrate hasn't painted a name yet
+//   recovery   a password-reset link is in progress → ResetPasswordScreen
+//              (checked before login: the link carries a real session)
+//   login      signed out (and not dev-bypass)      → LoginScreen
+//   consent    no baseline consent record at all    → ConsentScreen  (OAuth first run)
+//   onboarding brand-new account, needs name/units  → OnboardingScreen
+//   reconsent  policies moved on and are in force    → ReconsentScreen
+//   app        none of the above                    → the app
+type Gate = 'config' | 'loading' | 'recovery' | 'login' | 'consent' | 'onboarding' | 'reconsent' | 'app';
+const resolveGate = (g: {
+  configured: boolean; authReady: boolean; recovery: boolean;
+  signedIn: boolean; devBypass: boolean; consentMissing: boolean;
+  hydrated: boolean; hasName: boolean; onboarding: boolean; reconsent: boolean;
+}): Gate => {
+  if (!g.configured)              return 'config';
+  if (!g.authReady)               return 'loading';
+  if (g.recovery)                 return 'recovery';
+  if (!g.signedIn && !g.devBypass) return 'login';
+  if (g.signedIn && g.consentMissing) return 'consent';
+  if (!g.hydrated && !g.hasName)  return 'loading';
+  if (g.onboarding)               return 'onboarding';
+  if (g.reconsent)                return 'reconsent';
+  return 'app';
+};
+
 const sanitizePrefs = (raw: any): Prefs => {
   const p = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   return {
@@ -1757,6 +1791,14 @@ const startOfDayMs = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getD
 // comparison is actually about (the drift is only ±1 h, far from a 0.5-day error).
 const daysBetween = (laterMs: number, earlierMs: number) =>
   Math.round((laterMs - earlierMs) / 86400000);
+
+// Seconds left on the DEADLINE-based rest countdown: a positive integer while the
+// rest is running, ≤ 0 once the deadline has passed (which the caller treats as
+// "complete now" — crucially, this is what makes a rest that elapsed while the tab
+// was hidden fire on return instead of resuming from a stale number). null in, null
+// out (idle). Pure so the wall-clock behaviour is unit-testable without a timer.
+const restRemaining = (endMs: number | null, now: number = Date.now()): number | null =>
+  endMs == null ? null : Math.ceil((endMs - now) / 1000);
 
 // ─── useTheme ──────────────────────────────────────────────────────────────────
 // Light or dark, pinned to the user's choice. Defaults to the OS preference on
@@ -2219,9 +2261,8 @@ const WorkoutScreen = ({ workout, workoutType, addExercise, addSet, removeSet, r
   // back to a rest that expired while hidden completes it immediately.
   const restEndRef = useRef<number | null>(null);
   const tickRest = () => {
-    const end = restEndRef.current;
-    if (end == null) return;
-    const left = Math.ceil((end - Date.now()) / 1000);
+    const left = restRemaining(restEndRef.current);
+    if (left == null) return;
     if (left <= 0) { clearRest(); restEndRef.current = null; setRest(null); onRestComplete(); }
     else setRest(left);
   };
@@ -5127,6 +5168,58 @@ const runImportPlan = async (
   return { wRows, bwRows };
 };
 
+// The DB sequencing for a History edit (updateWorkout), split out the same way as
+// planImport/runImportPlan so it is executable-testable with an injected `db` instead of
+// only guarded by a source regex. State effects are injected as hooks — the component
+// keeps its optimistic setWorkouts and the paired-weigh-in reconcile around this.
+//
+// It exists because of a real data-loss bug (QA-1): editing a workout that only lives on
+// THIS device (its insert failed offline) matched ZERO rows on UPDATE and returned NO
+// error, so the row's _sync mark was cleared as "synced" and the next hydrate — seeing an
+// unmarked row the server didn't have — deleted it. So a zero-row UPDATE must INSERT, not
+// clear the mark. The fallback is itself guarded (`inFlight`) so a double-Save can't
+// insert twice, and the adopted server row is dropped if the local row vanished meanwhile.
+//
+// Returns the id the row ended up under (the insert fallback may adopt a server-assigned
+// one) and whether the caller should reconcile the paired weigh-in — it must NOT when a
+// concurrent Save already owns the insert, nor when the row was deleted mid-flight (there
+// is no local row left to pair, and its weigh-in was handled by the delete path).
+const runWorkoutUpdate = async (
+  id: string,
+  row: any,
+  db: any,
+  hooks: {
+    onError: (err: any) => void;
+    onSynced: () => void;
+    onInsertError: (err: any) => void;
+    adoptIfPresent: (inserted: any) => boolean;
+    inFlight: Set<string>;
+  },
+): Promise<{ effectiveId: string; reconcile: boolean }> => {
+  // `.select()` so we learn how many rows the UPDATE actually matched.
+  const { data, error } = await db.from('workouts').update(row).eq('id', id).select();
+  if (error) { hooks.onError(error); return { effectiveId: id, reconcile: true }; }
+  if (data && data.length > 0) { hooks.onSynced(); return { effectiveId: id, reconcile: true }; }
+  // Zero rows matched — this row never reached the server. Insert it instead, so the edit
+  // is what finally syncs it. Guarded so a double-Save can't insert twice.
+  if (hooks.inFlight.has(id)) return { effectiveId: id, reconcile: false };
+  hooks.inFlight.add(id);
+  try {
+    const { data: inserted, error: insErr } = await db.from('workouts').insert(row).select().single();
+    if (insErr) { hooks.onInsertError(insErr); return { effectiveId: id, reconcile: true }; }
+    // Adopt the server's uuid so later edits/deletes address the real row. If the row was
+    // deleted locally while the insert was in flight, nothing matches — so delete the row
+    // we just created rather than orphaning it on the server (it would reappear on hydrate).
+    if (!hooks.adoptIfPresent(inserted)) {
+      await db.from('workouts').delete().eq('id', inserted.id);
+      return { effectiveId: id, reconcile: false };   // the row is gone; no weigh-in to reconcile
+    }
+    return { effectiveId: inserted.id, reconcile: true };
+  } finally {
+    hooks.inFlight.delete(id);
+  }
+};
+
 // ─── GymTrackerApp ─────────────────────────────────────────────────────────────
 const GymTrackerApp = () => {
   const [currentScreen, setCurrentScreen]             = useState('home');
@@ -6232,58 +6325,32 @@ const GymTrackerApp = () => {
 
   const updateWorkout = async (id: string, updated: any) => {
     setWorkouts(w => w.map(item => item.id === id ? { ...updated, id, _sync: 'pending' } : item));   // optimistic
-    // The id this row ends up under: the fallback below may adopt a server-assigned
-    // one, and the paired weigh-in must be linked to THAT, not the dead local id.
-    let effectiveId = id;
-    // `.select()` so we learn how many rows the UPDATE actually matched. Editing a
-    // workout that only exists on this device (its insert failed offline) matched
-    // ZERO rows and returned NO error — so the row's `_sync` mark was cleared as if
-    // it had synced, and the next hydrate, seeing an unmarked row the server didn't
-    // have, dropped it from state, cache and server alike. Editing a session was
-    // enough to delete it.
-    const { data, error } = await supabase.from('workouts').update(workoutToRow(updated)).eq('id', id).select();
-    if (error) {
+    // The DB sequencing (UPDATE → zero-row INSERT fallback → adopt-or-orphan) lives in the
+    // pure, injected-db runWorkoutUpdate so it is unit-tested (tests/update-workout.test.mjs)
+    // rather than only source-regex-guarded. The optimistic state above and the paired
+    // weigh-in reconcile below stay here; the state writes inside are injected as hooks.
+    const { effectiveId, reconcile } = await runWorkoutUpdate(id, workoutToRow(updated), supabase, {
       // Mark 'error' so the merge in hydrate prefers this local edit over the stale
       // server row (same id).
-      console.error('Update workout failed', error);
-      setWorkouts(prev => markSync(prev, id, 'error'));
-    } else if (!data || data.length === 0) {
-      // Nothing to update — this row never reached the server. Insert it instead, so
-      // the edit is what finally syncs it. Guarded so a double-Save can't insert twice.
-      if (insertFallbackInFlight.current.has(id)) return;
-      insertFallbackInFlight.current.add(id);
-      try {
-        const { data: inserted, error: insErr } = await supabase.from('workouts')
-          .insert(workoutToRow(updated)).select().single();
-        if (insErr) {
-          console.error('Update fell back to insert and failed', insErr);
-          setWorkouts(prev => markSync(prev, id, 'error'));
-        } else {
-          // Adopt the server's uuid so later edits/deletes address the real row. If
-          // the row was deleted locally while the insert was in flight, nothing here
-          // matches — so delete the row we just created rather than orphaning it on
-          // the server, where it would reappear at the next hydrate.
-          let adopted = false;
-          setWorkouts(prev => {
-            const hit = prev.some(w => w.id === id);
-            adopted = hit;
-            return hit ? prev.map(w => (w.id === id ? rowToWorkout(inserted) : w)) : prev;
-          });
-          // setWorkouts' updater runs synchronously during the dispatch, so `adopted`
-          // is settled by the time this reads it.
-          if (!adopted) {
-            await supabase.from('workouts').delete().eq('id', inserted.id);
-            return;   // the row is gone; there is no weigh-in left to reconcile
-          }
-          effectiveId = inserted.id;
-        }
-      } finally {
-        insertFallbackInFlight.current.delete(id);
-      }
-    } else {
-      setWorkouts(prev => markSync(prev, id, null));   // clear the mark: it reads as synced
-    }
+      onError: (err: any) => { console.error('Update workout failed', err); setWorkouts(prev => markSync(prev, id, 'error')); },
+      onSynced: () => setWorkouts(prev => markSync(prev, id, null)),   // clear the mark: it reads as synced
+      onInsertError: (err: any) => { console.error('Update fell back to insert and failed', err); setWorkouts(prev => markSync(prev, id, 'error')); },
+      // Swap in the server uuid if the local row is still present; report whether it was.
+      // setWorkouts' updater runs synchronously during the dispatch, so `adopted` is
+      // settled by the time this returns it.
+      adoptIfPresent: (inserted: any) => {
+        let adopted = false;
+        setWorkouts(prev => {
+          const hit = prev.some(w => w.id === id);
+          adopted = hit;
+          return hit ? prev.map(w => (w.id === id ? rowToWorkout(inserted) : w)) : prev;
+        });
+        return adopted;
+      },
+      inFlight: insertFallbackInFlight.current,
+    });
 
+    if (!reconcile) return;
     // Keep the body-weight log in step: the finish-time entry shares the workout's
     // date, so edit/clear it here too — otherwise the chart and readout keep the
     // old (or wrong) number the History edit was meant to fix.
@@ -6833,20 +6900,40 @@ const GymTrackerApp = () => {
   // reset link in progress → set-new-password (checked before !session because
   // a recovery link carries a real session we must not let through); signed out
   // → login.
-  if (!supabaseEnabled) return <ConfigError />;
-  if (!authReady)       return <FullScreenLoader />;
-  if (recovery)         return <ResetPasswordScreen onDone={() => setRecovery(false)} onSignOut={signOut} />;
-  if (!session && !DEV_AUTH_BYPASS) return <LoginScreen />;
-  // No baseline consent record on this account at all — in practice a Google (OAuth)
-  // sign-in, which has no signUp call to carry the two ticks + age confirmation. Placed
-  // BEFORE onboarding (which collects gender, itself health data) and before any write-
-  // back, so not a single row of health data is processed until the user has accepted
-  // the Terms and given explicit Art. 9 consent. An email/password account always wrote
-  // this record at signup, so it never reaches here. Derived straight from the session
-  // metadata, so it needs no hydrate — and `recordInitialConsent` refreshes the session,
-  // which drops the gate. `userHasPassword` lets its delete hatch skip the password field.
   const userHasPassword = hasPasswordIdentity(session?.user);
-  if (session && consentMissing(session.user?.user_metadata)) {
+  // The ORDER below (config -> loading -> recovery -> login -> consent -> onboarding ->
+  // reconsent -> app) is a correctness property, decided by the pure, unit-tested
+  // resolveGate rather than left implicit in the sequence of `if`s. The predicates stay
+  // here, evaluated live from the session metadata; the reasoning for each is attached.
+  const gate = resolveGate({
+    configured: supabaseEnabled,
+    authReady,
+    // A recovery link carries a real session, so it is checked before `login`.
+    recovery,
+    signedIn: !!session,
+    devBypass: DEV_AUTH_BYPASS,
+    // No baseline consent record at all -- in practice a Google (OAuth) sign-in, which
+    // has no signUp call to carry the two ticks + age confirmation. resolveGate places
+    // this BEFORE onboarding (which collects gender, itself health data) so not a single
+    // row of health data is processed before the Terms + Art. 9 consent are given.
+    consentMissing: !!session && consentMissing(session.user?.user_metadata),
+    // `loading` (not the onboarding card) during hydrate, gated on no cached name so a
+    // returning user keeps the instant cache-painted dashboard rather than a "Welcome".
+    hydrated,
+    hasName: !!prefs.name,
+    onboarding: needsOnboarding,
+    // Placed AFTER onboarding and only once the new versions are IN FORCE. `needsReconsent`
+    // is effect state that lags the session a render; the live needsReconsentFor recheck
+    // stops a one-frame flash right after recordInitialConsent drops the consent gate.
+    reconsent: needsReconsent && reconsentDue() && needsReconsentFor(session?.user?.user_metadata),
+  });
+
+  if (gate === 'config')   return <ConfigError />;
+  if (gate === 'loading')  return <FullScreenLoader />;
+  if (gate === 'recovery') return <ResetPasswordScreen onDone={() => setRecovery(false)} onSignOut={signOut} />;
+  if (gate === 'login')    return <LoginScreen />;
+  if (gate === 'consent') {
+    // `userHasPassword` lets the delete hatch skip the password field.
     return (
       <ConsentScreen
         onAccept={recordInitialConsent}
@@ -6857,35 +6944,11 @@ const GymTrackerApp = () => {
       />
     );
   }
-  // `needsOnboarding` is set asynchronously by the hydrate effect (after it learns
-  // there's no server settings row), so until hydrate resolves the render would fall
-  // through to the dashboard and flash it. Show a NEUTRAL loader during that window —
-  // not the onboarding card, which would greet a returning user (signed out, or a
-  // fresh device with no cached name) with "Welcome / set up your profile" while
-  // their hydrate is in flight. Gate on `!prefs.name` (the un-onboarded default) so a
-  // returning user with a cached name keeps their instant cache-painted dashboard.
-  if (!hydrated && !prefs.name) return <FullScreenLoader />;
-  // First login on a brand-new account: greet once for name/units/gender. Set in
-  // the hydrate effect, so prefs are already loaded (units prefill). updatePrefs
-  // persists via the existing localStorage + debounced Supabase write-backs.
-  if (needsOnboarding)  return <OnboardingScreen initialPrefs={prefs} onDone={(patch: any) => { updatePrefs(patch); setNeedsOnboarding(false); }} />;
-  // The policies have moved on since this user agreed. Placed AFTER onboarding: a
-  // brand-new account was stamped with the current versions seconds ago, so it never
-  // reaches this gate, and a returning user meets one gate rather than two. It sits
-  // before the app because §12 promises acceptance *before* a material change takes
-  // effect — showing the dashboard first and asking afterwards would be exactly the
-  // "rely on continued use as consent" that the same sentence rules out.
-  // Only once the new versions are actually IN FORCE. Between a bump and its effective
-  // date the user keeps full access and sees the banner below instead — TERMS.md § 16.2
-  // promises 30 days' notice and § 16.3 promises the current version stays usable until
-  // then, and a gate that raised on deploy would break both.
-  // `needsReconsent` is effect state and lags the session by one render; `consentMissing`
-  // above is derived live every render. Right after recordInitialConsent (a first OAuth or
-  // legacy consent) the consent gate drops while `needsReconsent` is still stale-true, so
-  // without the live `needsReconsentFor` recheck this gate paints the re-consent screen for
-  // one frame before the effect corrects it. The leading `needsReconsent &&` is kept so the
-  // dev-bypass / null-session case (where the effect sets it false) still short-circuits.
-  if (needsReconsent && reconsentDue() && needsReconsentFor(session?.user?.user_metadata)) {
+  // First login on a brand-new account: greet once for name/units/gender. Set by the
+  // hydrate effect, so prefs are already loaded (units prefill). updatePrefs persists
+  // via the existing localStorage + debounced Supabase write-backs.
+  if (gate === 'onboarding') return <OnboardingScreen initialPrefs={prefs} onDone={(patch: any) => { updatePrefs(patch); setNeedsOnboarding(false); }} />;
+  if (gate === 'reconsent') {
     return (
       <ReconsentScreen
         onAccept={acceptCurrentPolicies}

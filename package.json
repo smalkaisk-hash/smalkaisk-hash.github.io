@@ -16,7 +16,7 @@
     "release:check": "npm run legal:release && npm run check:claims && npm run check:decisions",
     "build": "npm run legal && npm run check:monitoring && npm run check:backups && npm run check:restore-drill && tsc && vite build",
     "preview": "vite preview",
-    "test": "node tests/unit-logic.test.mjs && node tests/import.test.mjs && node tests/sync-merge.test.mjs && node tests/exercise-identity.test.mjs && node tests/legal-pages.test.mjs && node tests/qa/fuzz.test.mjs",
+    "test": "node tests/unit-logic.test.mjs && node tests/import.test.mjs && node tests/update-workout.test.mjs && node tests/sync-merge.test.mjs && node tests/exercise-identity.test.mjs && node tests/legal-pages.test.mjs && node tests/qa/fuzz.test.mjs",
     "test:rls": "node tests/integration/rls.test.mjs",
     "backup": "node scripts/backup.mjs",
     "restore": "node scripts/restore.mjs",
@@ -25,7 +25,9 @@
     "purge:auth-log": "node scripts/purge-auth-log.mjs",
     "test:e2e": "playwright test",
     "test:e2e:flow": "playwright test -c playwright.flow.config.ts",
-    "test:mutation": "stryker run"
+    "test:e2e:auth": "playwright test -c playwright.auth.config.ts",
+    "test:mutation": "stryker run",
+    "test:mutation-suites": "node tests/unit-logic.test.mjs && node tests/import.test.mjs && node tests/update-workout.test.mjs && node tests/sync-merge.test.mjs && node tests/exercise-identity.test.mjs"
   },
   "dependencies": {
     "@fontsource/barlow": "^5.2.8",

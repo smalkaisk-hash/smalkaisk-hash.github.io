@@ -184,5 +184,40 @@ const noOldDeleted = (calls) => !deletedIds(calls).some((id) => oldIds.includes(
   check('a failed old-row delete throws instead of claiming success', threw);
 }
 
+// ── property: randomized write-phase failure injection ───────────────────────
+// The three fixed cases above (workouts insert / bw insert / settings upsert fails)
+// each assert the same invariant by hand. This fuzzes every subset of the write phase
+// and asserts it as one property: if ANY write fails, runImportPlan throws AND not one
+// old row is deleted — the account is left exactly as it was. Insert-before-delete is
+// the whole safety design, so it should hold for every failure combination, not just
+// the three someone wrote out. Seeded, so a failing combo is reproducible.
+console.log('\n── runImportPlan — property: no old row is deleted unless every write succeeds');
+{
+  let _s = 20261222 >>> 0;
+  const rnd = () => (_s = (_s * 1664525 + 1013904223) >>> 0) / 2 ** 32;
+  const steps = ['insert:workouts', 'insert:body_weight_log', 'upsert:settings'];
+  let violations = 0, threwCount = 0, cleanCount = 0;
+  for (let t = 0; t < 2000; t++) {
+    const fail = {};
+    for (const s of steps) if (rnd() < 0.4) fail[s] = true;
+    const anyFail = Object.keys(fail).length > 0;
+    const { db, calls } = makeDb({ ...OLD, fail });
+    let threw = false;
+    try { await runImportPlan(plan1, db, 'u1'); } catch { threw = true; }
+    if (anyFail) {
+      threwCount++;
+      // The two halves of the invariant, per run: it must have thrown, and no old row
+      // may have been deleted (insert-before-delete means the delete phase never began).
+      if (!(threw && noOldDeleted(calls))) violations++;
+    } else {
+      cleanCount++;
+      // A clean run must succeed AND actually delete every old row (otherwise old+new
+      // rows coexist and "imported" is a lie — the other failure direction).
+      if (threw || !oldIds.every((id) => deletedIds(calls).includes(id))) violations++;
+    }
+  }
+  check(`property holds over 2000 random write-failure combinations (${threwCount} failing, ${cleanCount} clean)`, violations === 0);
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
