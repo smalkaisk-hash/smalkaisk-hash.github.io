@@ -5322,9 +5322,18 @@ const GymTrackerApp = () => {
   // behaviour, so nothing regresses while it's unapplied and it self-heals once applied.
   // Mirrors bwHasWorkoutId's feature-detect, inverted.
   const settingsRpcMissing = useRef(false);
-  const settingsUnsynced = () => dirtyPrefs.current.size > 0 || goalDirty.current;
-  const touchPrefs = (keys: string[]) => { for (const k of keys) dirtyPrefs.current.add(k); settingsRev.current++; };
-  const touchGoal  = () => { goalDirty.current = true; settingsRev.current++; };
+  // The account that owns the current dirty marks. Bound when a mark is set, so a stale
+  // mark left by a PREVIOUS user (an involuntary session loss doesn't run resetLocalState,
+  // and the CACHE_OWNER_KEY wipe that would is skipped if that localStorage write had
+  // failed) can never count as unsynced for the NEW user: settingsUnsynced() is false
+  // unless the owner is the signed-in user. This keeps the marks' safety independent of
+  // the cache wipe — so B's hydrate always applies B's own server settings, and the
+  // debounced write never resends A's keys under B's id.
+  const dirtyOwner = useRef<string | null>(null);
+  const settingsUnsynced = () =>
+    (dirtyPrefs.current.size > 0 || goalDirty.current) && dirtyOwner.current === (session?.user?.id ?? null);
+  const touchPrefs = (keys: string[]) => { dirtyOwner.current = session?.user?.id ?? null; for (const k of keys) dirtyPrefs.current.add(k); settingsRev.current++; };
+  const touchGoal  = () => { dirtyOwner.current = session?.user?.id ?? null; goalDirty.current = true; settingsRev.current++; };
 
   const updatePrefs  = (patch: Partial<Prefs>) => { touchPrefs(Object.keys(patch)); setPrefs(p => ({ ...p, ...patch })); };
   const toggleHidden = (key: string) => {
@@ -6426,6 +6435,7 @@ const GymTrackerApp = () => {
     dirtyPrefs.current.clear();
     goalDirty.current = false;
     settingsRev.current = 0;
+    dirtyOwner.current = null;
   };
 
   // Erase this account's data — server rows AND the device cache — while keeping the
