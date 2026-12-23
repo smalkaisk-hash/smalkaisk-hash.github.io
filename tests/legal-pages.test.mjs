@@ -388,12 +388,30 @@ for (const file of ['PRIVACY.md', 'TERMS.md']) {
 {
   const chd = 'CONSUMER-HEALTH-DATA-PRIVACY.md';
   const full = path.join(LEGAL, chd);
+  const rel = path.relative(ROOT, full);
   const reviewed = /\bLast reviewed\s+([^*·\n]+)/.exec(fs.readFileSync(full, 'utf8'))?.[1];
-  // The working tree's mtime, not git's log: an uncommitted edit is the normal state
-  // mid-change and is exactly when this drifts.
-  const changed = new Date(fs.statSync(full).mtime).toISOString().slice(0, 10);
+  // When the file's content last actually changed. NOT the mtime: a fresh checkout (CI,
+  // or any clean clone) resets every file's mtime to the checkout moment, so mtime reads
+  // "today" and this failed against a page that is perfectly current. Ask git instead —
+  // the file's last COMMIT date — except when the file has UNCOMMITTED changes, which is
+  // the mid-change drift this guard exists to catch, so use today then. If git cannot
+  // answer (not a repo, or a shallow clone whose fetched history doesn't include the
+  // file's last change — CI uses fetch-depth: 0 so it can), skip the drift comparison
+  // rather than invent a date and false-fail.
+  let changed = null;
+  try {
+    const dirty = execFileSync('git', ['status', '--porcelain', '--', rel],
+      { cwd: ROOT, stdio: 'pipe' }).toString().trim() !== '';
+    if (dirty) {
+      changed = new Date().toISOString().slice(0, 10);
+    } else {
+      const d = execFileSync('git', ['log', '-1', '--format=%cs', '--', rel],
+        { cwd: ROOT, stdio: 'pipe' }).toString().trim();
+      changed = /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : null;
+    }
+  } catch { changed = null; }
   check(`legal/${chd}'s "Last reviewed" date is not older than its newest edit`,
-    asDay(reviewed) !== null && asDay(reviewed) >= changed,
+    asDay(reviewed) !== null && (changed === null || asDay(reviewed) >= changed),
     `header says reviewed ${reviewed ?? '(unparsed)'} but the file was last changed ${changed} — ` +
     `a version header that stays still while the text moves cannot tell a reader what they agreed to`);
 }

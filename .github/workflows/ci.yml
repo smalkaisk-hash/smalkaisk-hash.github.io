@@ -28,6 +28,11 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        # Full history, not the default depth-1 shallow clone: the legal-pages suite asks
+        # git for a legal doc's last-commit date (its "Last reviewed" honesty check), which
+        # a shallow clone can't answer for a file outside the single fetched commit.
+        with:
+          fetch-depth: 0
 
       # Vite 8 requires ^20.19.0 || >=22.12.0.
       - uses: actions/setup-node@v4
